@@ -33,7 +33,7 @@ int wmain(int argc, wchar_t **wide_argv)
     result = fg_cli_run(argc, argv, NULL);
     goto done;
 failed:
-    if (fprintf(stderr, "libcfindata: %s; command-line conversion failed\n",
+    if (fprintf(stderr, "libfindata: %s; command-line conversion failed\n",
                 fg_status_name((fg_status)result)) < 0 ||
         fflush(stderr) == EOF || ferror(stderr)) result = FG_IO;
 done:

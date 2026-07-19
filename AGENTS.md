@@ -1,6 +1,6 @@
 # AGENTS.md
 
-libcfindata is a C11 library for financial data acquisition: it fetches and parses
+libfindata is a C11 library for financial data acquisition: it fetches and parses
 market data from SEC EDGAR/XBRL, FRED/ALFRED and CFTC/FINRA, and exposes
 them through a C API. Applications own storage, analysis and presentation.
 
@@ -14,13 +14,13 @@ credentials, account responses or production datasets.
 | Path | Purpose |
 | --- | --- |
 | `include/` | Public headers (`fg_*.h`) |
-| `src/` | Implementation (`fg_*.c`) plus the `cfindata_cli` driver |
+| `src/` | Implementation (`fg_*.c`) plus the `findata_cli` driver |
 | `tests/` | CTest executables and fixtures |
 | `dd.psd1` | Project manifest: targets, presets and output paths |
 | `docs/dd-upstream.json` | SHA-256 fingerprints of every vendored dd file |
 
-The CMake project is `libcfindata`; the library target is `cfindata` and the CLI
-target is `cfindata_cli`. The `fg_` source and symbol prefix predates the rename
+The CMake project is `libfindata`; the library target is `findata` and the CLI
+target is `findata_cli`. The `fg_` source and symbol prefix predates the rename
 and is retained deliberately — do not rename it as a drive-by change.
 
 ## Build and validation

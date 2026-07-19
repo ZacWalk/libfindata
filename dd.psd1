@@ -1,9 +1,9 @@
 @{
     schema = 1
     project = @{
-        name = 'libcfindata'
+        name = 'libfindata'
         type = 'library'
-        'default-target' = 'cfindata-cli'
+        'default-target' = 'findata-cli'
     }
     dependencies = @{ owner = 'application' }
     build = @{
@@ -12,20 +12,20 @@
     }
     targets = @(
         @{
-            id = 'cfindata'
+            id = 'findata'
             kind = 'library'
-            'cmake-target' = 'cfindata'
-            'test-label' = 'cfindata'
-            'debug-path' = 'build/{platform}/debug/{libprefix}cfindata{lib}'
-            'release-path' = 'build/{platform}/release/{libprefix}cfindata{lib}'
+            'cmake-target' = 'findata'
+            'test-label' = 'findata'
+            'debug-path' = 'build/{platform}/debug/{libprefix}findata{lib}'
+            'release-path' = 'build/{platform}/release/{libprefix}findata{lib}'
         },
         @{
-            id = 'cfindata-cli'
+            id = 'findata-cli'
             kind = 'cli'
-            'cmake-target' = 'cfindata_cli'
-            'test-label' = 'cfindata'
-            'debug-path' = 'build/{platform}/debug/cfindata{exe}'
-            'release-path' = 'build/{platform}/release/cfindata{exe}'
+            'cmake-target' = 'findata_cli'
+            'test-label' = 'findata'
+            'debug-path' = 'build/{platform}/debug/findata{exe}'
+            'release-path' = 'build/{platform}/release/findata{exe}'
         }
     )
     commands = @{

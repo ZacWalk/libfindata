@@ -33,7 +33,7 @@ if ($attributes -notmatch '/tests/fixtures/\*\* -text') {
 }
 $manifest = Import-PowerShellDataFile (Join-Path $root 'dd.psd1')
 $presets = Get-Content (Join-Path $root 'CMakePresets.json') -Raw | ConvertFrom-Json -AsHashtable
-if ($manifest.project.type -ne 'library' -or $manifest.project.'default-target' -ne 'cfindata-cli' -or
+if ($manifest.project.type -ne 'library' -or $manifest.project.'default-target' -ne 'findata-cli' -or
     $manifest.dependencies.owner -ne 'application') { throw 'Unexpected library/CLI ownership contract' }
 foreach ($platform in @('x64-windows', 'x64-linux')) {
     foreach ($config in @('debug', 'release')) {
@@ -49,15 +49,15 @@ foreach ($platform in @('x64-windows', 'x64-linux')) {
     }
 }
 $targets = (Invoke-Driver @('targets')).data.targets
-$library = @($targets | Where-Object id -eq 'cfindata')
-$cli = @($targets | Where-Object id -eq 'cfindata-cli')
+$library = @($targets | Where-Object id -eq 'findata')
+$cli = @($targets | Where-Object id -eq 'findata-cli')
 if ($targets.Count -ne 2 -or $library.Count -ne 1 -or $cli.Count -ne 1 -or
     $library[0].kind -ne 'library' -or $library[0].runnable -or -not $cli[0].runnable -or
-    $library[0].cmakeTarget -ne 'cfindata' -or $cli[0].cmakeTarget -ne 'cfindata_cli') {
+    $library[0].cmakeTarget -ne 'findata' -or $cli[0].cmakeTarget -ne 'findata_cli') {
     throw 'Unexpected native targets'
 }
 foreach ($verb in @('run', 'launch')) {
-    $response = Invoke-Driver @($verb, 'cfindata') 2
+    $response = Invoke-Driver @($verb, 'findata') 2
     if (($response.errors -join ' ') -notmatch 'library.*no executable') { throw 'Library execution not refused' }
 }
 $plan = (Invoke-Driver @('asan', '--dry-run')).data.result
@@ -91,7 +91,7 @@ foreach ($required in @('  push:', '  pull_request:', '  workflow_dispatch:', 'c
 if ($workflow -match 'vcpkg|libarchive-dev|libssl-dev|continue-on-error') {
     throw 'CI must use only the native transport dependency and preserve test failures'
 }
-$badge = 'https://github.com/ZacWalk/libcfindata/actions/workflows/ci.yml'
+$badge = 'https://github.com/ZacWalk/libfindata/actions/workflows/ci.yml'
 if (-not (Get-Content (Join-Path $root 'README.md') -Raw).Contains("($badge/badge.svg)]($badge)")) {
     throw 'README badge must target this repository and workflow'
 }

@@ -1,6 +1,6 @@
-# libcfindata
+# libfindata
 
-[![CI](https://github.com/ZacWalk/libcfindata/actions/workflows/ci.yml/badge.svg)](https://github.com/ZacWalk/libcfindata/actions/workflows/ci.yml)
+[![CI](https://github.com/ZacWalk/libfindata/actions/workflows/ci.yml/badge.svg)](https://github.com/ZacWalk/libfindata/actions/workflows/ci.yml)
 
 A C11 financial-data acquisition library and example CLI for Windows and Linux.
 Callers choose how to store and use acquired records.
@@ -46,17 +46,17 @@ services or credentials.
 .\dd.ps1 doctor --non-interactive
 .\dd.ps1 build                     # Release and Debug
 .\dd.ps1 test                      # 10 CTests in each configuration
-.\dd.ps1 test --app cfindata         # acquisition/CLI tests only
+.\dd.ps1 test --app findata          # acquisition/CLI tests only
 .\dd.ps1 asan --dry-run
 .\dd.ps1 asan --yes                # 9 offline/loopback tests; separate Debug tree
 .\dd.ps1 run -- --help
-.\dd.ps1 build release --app cfindata
+.\dd.ps1 build release --app findata
 .\dd.ps1 clean both --dry-run
 ```
 
 Run from the repository or pass `--project PATH`. Native outputs are in
-`build/<x64-windows|x64-linux>/<debug|release>/`: `cfindata.lib` / `libcfindata.a`
-and `cfindata.exe` / `cfindata`. Library targets are buildable/testable, not runnable.
+`build/<x64-windows|x64-linux>/<debug|release>/`: `findata.lib` / `libfindata.a`
+and `findata.exe` / `findata`. Library targets are buildable/testable, not runnable.
 Sanitizers use a separate `asan/` tree: ASan on MSVC, ASan plus fatal UBSan on GCC.
 The asan project command reuses dd's build/test helpers and separate state keys.
 Standard `clean` does not remove sanitizer trees, dependency caches or `data/`.
@@ -68,14 +68,14 @@ package. Tests use only synthetic fixtures and bounded loopback requests. Checko
 not retained. Scratch/logs stay under `tmp/`, with failure-only log and test-report
 artifacts retained for seven days; no credentials, executables or data are uploaded.
 
-For CMake-only consumers, `add_subdirectory` and link target `cfindata`;
+For CMake-only consumers, `add_subdirectory` and link target `findata`;
 `include/` is public. `-DBUILD_TESTING=OFF` omits test programs.
 No runtime service is started by the library.
 
 ```cmake
 set(BUILD_TESTING OFF CACHE BOOL "Build tests")
-add_subdirectory(libcfindata)
-target_link_libraries(your_target PRIVATE cfindata)
+add_subdirectory(libfindata)
+target_link_libraries(your_target PRIVATE findata)
 ```
 
 The current distribution is a static library with an example CLI. It does not
@@ -83,7 +83,7 @@ yet provide an installed CMake package or a shared-library ABI.
 
 ## Example CLI
 
-Prefix commands below with `.\dd.ps1 run --` or invoke the built `cfindata` binary.
+Prefix commands below with `.\dd.ps1 run --` or invoke the built `findata` binary.
 `--help` lists all arguments, limits, output formats and credential precedence.
 Unix timestamp arguments are UTC seconds.
 

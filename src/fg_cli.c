@@ -15,10 +15,10 @@ int fg_cli_run_streams(int argc, char **argv, const fg_transport *transport,
                       FILE *output, FILE *errors);
 
 static const char *const help[] = {
-    "libcfindata - C11 acquisition examples (no analysis or storage)\n"
-    "Usage: cfindata COMMAND [ACTION] OPTIONS\n"
-    "  cfindata --help | help\n"
-    "  cfindata COMMAND [ACTION] --help\n"
+    "libfindata - C11 acquisition examples (no analysis or storage)\n"
+    "Usage: findata COMMAND [ACTION] OPTIONS\n"
+    "  findata --help | help\n"
+    "  findata COMMAND [ACTION] --help\n"
     "\n"
     "SEC (requires --user-agent TEXT or SEC_USER_AGENT):\n"
     "  sec tickers                         JSON ticker map\n"
@@ -562,7 +562,7 @@ done:
     /* Even injected transports may echo credentials in errors. Never print
        their messages, request URLs, response bodies, or argument values. */
     if (s != FG_OK) {
-        if (fprintf(errors, "libcfindata: %s; see --help for syntax and requirements\n",
+        if (fprintf(errors, "libfindata: %s; see --help for syntax and requirements\n",
                     fg_status_name(s)) < 0 || fflush(errors) == EOF || ferror(errors))
             return FG_IO;
     }
