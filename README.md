@@ -23,17 +23,12 @@ dates. Missing observations are not silently converted to zero.
 ## Build and test
 
 Requirements: x64 Windows or Linux, PowerShell 7.4+, CMake 3.24+, Ninja,
-MSVC or GCC. [dd v0.2.2](https://github.com/ZacWalk/dd/tree/v0.2.2) is vendored
+MSVC or GCC. [dd v0.2.3](https://github.com/ZacWalk/dd/tree/v0.2.3) is vendored
 unchanged. There is no MSBuild solution or bespoke compiler-discovery driver.
 
 **Windows:** MSVC and the Windows SDK are sufficient; WinHTTP comes from the SDK.
 No vcpkg, archive/hash package restore or dependency DLL copying is needed.
 The consumer still chooses its MSVC CRT.
-
-When updating an existing build, run `cmake --fresh --preset windows-release`
-and `cmake --fresh --preset windows-debug` in an x64 developer terminal to clear
-the retired package toolchain from the cache. Do the same for `windows-asan`
-if it was configured previously. This does not delete data or package caches.
 
 **Ubuntu:** install `g++ cmake ninja-build libcurl4-openssl-dev`, plus PowerShell.
 CMake uses system libcurl.

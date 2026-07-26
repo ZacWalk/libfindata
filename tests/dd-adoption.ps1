@@ -13,7 +13,7 @@ function Invoke-Driver([string[]]$Arguments, [int]$ExpectedExit = 0) {
     return $result
 }
 $pin = Get-Content (Join-Path $root 'docs/dd-upstream.json') -Raw | ConvertFrom-Json -AsHashtable
-if ($pin.version -ne '0.2.2' -or $pin.revision -ne '114890d721907dee64651371947f49dd33dad27c' -or
+if ($pin.version -ne '0.2.3' -or $pin.revision -ne '8f72731b8ac6a62e4bcd1cb358a9b3b22e869f0d' -or
     $pin.repository -ne 'https://github.com/ZacWalk/dd') { throw 'Unexpected upstream release' }
 $paths = @('dd.ps1') + @(Get-ChildItem (Join-Path $root '.dd') -File -Recurse -Force |
     ForEach-Object { [IO.Path]::GetRelativePath($root, $_.FullName).Replace('\', '/') } |
