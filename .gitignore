@@ -1,11 +1,8 @@
-intermediate/
-data/
-exe/
-tmp/
+build/
+/tmp/
 .vs/
+
+# What the CLI acquires, and credentials; tests/fixtures re-includes its synthetic .env files.
+data/
 .env
 .env.*
-build/
-vcpkg_installed/
-.dd/state/
-*.dd-backup-*
