@@ -566,6 +566,133 @@ static void sources_utils(dd_test* t)
 	dd_arena_free(&arena);
 }
 
+/* fg_s_string's optional member: a missing or null one is empty, while one of another kind, or with control bytes, fails. */
+static void sources_optional(dd_test* t)
+{
+	static const char source[] = "{\"absent\":null,\"text\":\"x\",\"number\":5,\"control\":\"a\\u0001\"}";
+	dd_arena arena;
+	dd_string out = dd_string_make(NULL, 0);
+	fg_json* tree = NULL;
+	dd_error e;
+	fg_test_arena(t, &arena);
+	if (DD_EXPECT_OK(t, fg_json_parse(text(source), &arena, &tree, &e)))
+	{
+		DD_EXPECT_OK(t, fg_s_string(tree, "absent", true, &out, &e));
+		DD_EXPECT_EQ_U64(t, 0, out.len);
+		DD_EXPECT_OK(t, fg_s_string(tree, "missing", true, &out, &e));
+		DD_EXPECT_EQ_U64(t, 0, out.len);
+		DD_EXPECT_STATUS(t, DD_MALFORMED, fg_s_string(tree, "absent", false, &out, &e));
+		DD_EXPECT_STATUS(t, DD_MALFORMED, fg_s_string(tree, "number", true, &out, &e));
+		DD_EXPECT_STATUS(t, DD_MALFORMED, fg_s_string(tree, "control", true, &out, &e));
+		DD_EXPECT_OK(t, fg_s_string(tree, "text", true, &out, &e));
+		DD_EXPECT_STR(t, "x", out);
+	}
+	dd_arena_free(&arena);
+}
+
+/* Grouped numbers as CFTC and FINRA write them: thousands separators in threes after a first group of one to three
+   digits, no leading zero except in a lone 0, and a decimal part of digits. A count is a whole number; a balance may
+   carry a decimal part. */
+static void sources_grouped(dd_test* t)
+{
+	static const struct
+	{
+		const char* text;
+		uint64_t value;
+	} counts[] = {{"0", 0},
+	              {"10", 10},
+	              {"1,000", 1000},
+	              {"100,000", 100000},
+	              {"1,000.00", 1000},
+	              {" 9,007,199,254,740,993 ", UINT64_C(9007199254740993)},
+	              {"18,446,744,073,709,551,615", UINT64_MAX}};
+	static const char* const bad_counts[] = {"007",    "00",       "0,123",     "00,123",
+	                                         "01,000", "1000,000", "1,00",      "1,0000",
+	                                         "1,000,", ",000",     "1,,000",    "1,000.5",
+	                                         "1,000.", ".5",       "",          "0,000",
+	                                         "1 000",  "-1",       "+1",        "1.5",
+	                                         "12a",    "1.2.3",    "1,000.0e1", "18,446,744,073,709,551,616"};
+	static const struct
+	{
+		const char* text;
+		double value;
+	} decimals[] = {{"0", 0.0},    {"0.5", 0.5}, {"1234", 1234.0}, {"1,234.50", 1234.5}, {"1,000,000.25", 1000000.25},
+	                {"0.000", 0.0}};
+	static const char* const bad_decimals[] = {"00.5",     "007.5", "0,000.5", "01,000", "1,000.",    ".5", "1.5,000",
+	                                           "1,0000.5", "1e3",   "-1",      "+1",     "1,000.5.5", "",   "  "};
+	static const char* const bad_rows[] =
+		{"Market_and_Exchange_Names,Report_Date_as_YYYY-MM-DD,Open_Interest_All\nA,2023-01-03,007\n",
+	     "Market_and_Exchange_Names,Report_Date_as_YYYY-MM-DD,Open_Interest_All\nA,2023-01-03,\"0,123\"\n",
+	     "Market_and_Exchange_Names,Report_Date_as_YYYY-MM-DD,Open_Interest_All\nA,2023-01-03,\"0,000\"\n"};
+	static const char* const bad_balances[] = {"Month,Debit balances\n2023-01,00.5\n",
+	                                           "Month,Debit balances\n2023-01,\"0,000.5\"\n",
+	                                           "Month,Debit balances\n2023-01,007\n"};
+	dd_arena scratch;
+	dd_error e;
+	cftc_result cr;
+	finra_result fr;
+	size_t i;
+	fg_test_arena(t, &scratch);
+	for (i = 0; i < sizeof counts / sizeof counts[0]; ++i)
+	{
+		uint64_t value = 17;
+		dd_arena_mark mark = dd_arena_save(&scratch);
+		DD_EXPECT_OK(t, fg_s_grouped_count(text(counts[i].text), &scratch, &value, &e));
+		DD_EXPECT_EQ_U64(t, counts[i].value, value);
+		dd_arena_restore(&scratch, mark);
+	}
+	for (i = 0; i < sizeof bad_counts / sizeof bad_counts[0]; ++i)
+	{
+		uint64_t value = 17;
+		dd_arena_mark mark = dd_arena_save(&scratch);
+		DD_EXPECT_STATUS(t, DD_MALFORMED, fg_s_grouped_count(text(bad_counts[i]), &scratch, &value, &e));
+		DD_EXPECT_EQ_U64(t, 17, value);
+		dd_arena_restore(&scratch, mark);
+	}
+	for (i = 0; i < sizeof decimals / sizeof decimals[0]; ++i)
+	{
+		double value = 17.0;
+		dd_arena_mark mark = dd_arena_save(&scratch);
+		DD_EXPECT_OK(t, fg_s_grouped_decimal(text(decimals[i].text), &scratch, &value, &e));
+		DD_EXPECT(t, value == decimals[i].value);
+		dd_arena_restore(&scratch, mark);
+	}
+	for (i = 0; i < sizeof bad_decimals / sizeof bad_decimals[0]; ++i)
+	{
+		double value = 17.0;
+		dd_arena_mark mark = dd_arena_save(&scratch);
+		DD_EXPECT_STATUS(t, DD_MALFORMED, fg_s_grouped_decimal(text(bad_decimals[i]), &scratch, &value, &e));
+		DD_EXPECT(t, value == 17.0);
+		dd_arena_restore(&scratch, mark);
+	}
+	DD_EXPECT_EQ_U64(t, 0, scratch.used);
+	{
+		uint64_t value = 17;
+		DD_EXPECT_STATUS(t, DD_INVALID_ARGUMENT, fg_s_grouped_count(fg_test_bad_string(3), &scratch, &value, &e));
+		DD_EXPECT_EQ_U64(t, 17, value);
+	}
+	cftc_reset(&cr, t);
+	DD_EXPECT_OK(t, fg_cftc_parse(text("Market_and_Exchange_Names,Report_Date_as_YYYY-MM-DD,Open_Interest_All\n"
+	                                   "A,2023-01-03,0\n"),
+	                              NULL, &scratch, cftc_record, &cr, &e));
+	DD_EXPECT(t, cr.n == 1 && cr.records[0].open_interest == 0);
+	for (i = 0; i < sizeof bad_rows / sizeof bad_rows[0]; ++i)
+	{
+		cftc_reset(&cr, t);
+		DD_EXPECT_STATUS(t, DD_MALFORMED, fg_cftc_parse(text(bad_rows[i]), NULL, &scratch, cftc_record, &cr, &e));
+	}
+	finra_reset(&fr, t);
+	DD_EXPECT_OK(t, fg_finra_parse(text("Month,Debit balances\n2023-01,0\n"), NULL, &scratch, finra_record, &fr, &e));
+	DD_EXPECT(t, fr.n == 1 && fr.records[0].has_debit_balances && fr.records[0].debit_balances == 0.0);
+	for (i = 0; i < sizeof bad_balances / sizeof bad_balances[0]; ++i)
+	{
+		finra_reset(&fr, t);
+		DD_EXPECT_STATUS(t, DD_MALFORMED, fg_finra_parse(text(bad_balances[i]), NULL, &scratch, finra_record, &fr, &e));
+	}
+	DD_EXPECT_EQ_U64(t, 0, scratch.used);
+	dd_arena_free(&scratch);
+}
+
 /* ---- Memory ------------------------------------------------------------------------------------------------- */
 
 /* Both positioning files parsed with a scratch that grows from alloc, its chunks small enough to take several. */
@@ -600,8 +727,13 @@ static void sources_refuse_each(dd_test* t)
 }
 
 static const dd_test_case sources_cases[] = {
-	{"fred", sources_fred},   {"positioning", sources_positioning}, {"edges", sources_edges},
-	{"utils", sources_utils}, {"refuse_each", sources_refuse_each},
+	{"fred", sources_fred},
+	{"positioning", sources_positioning},
+	{"edges", sources_edges},
+	{"utils", sources_utils},
+	{"optional", sources_optional},
+	{"grouped", sources_grouped},
+	{"refuse_each", sources_refuse_each},
 };
 
 const dd_test_suite fg_sources_suite = {"sources", sources_cases, sizeof sources_cases / sizeof sources_cases[0]};

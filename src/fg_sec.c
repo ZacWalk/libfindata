@@ -3,6 +3,8 @@
 
 #include "fg_sec_internal.h"
 
+#include "fg_source_utils.h"
+
 #include <inttypes.h>
 #include <stdio.h>
 
@@ -100,15 +102,10 @@ static dd_status required_string(const fg_json* v, const char* key, bool nonempt
 	return DD_OK;
 }
 
-static dd_status optional_string(const fg_json* v, const char* key, dd_string* out, dd_error* error)
+/* A member as the source means it: a JSON null is absent, as a missing member is. */
+static const fg_json* present(const fg_json* v)
 {
-	const fg_json* n = get(v, key);
-	if (n != NULL && fg_json_type(n) != FG_JSON_STRING)
-	{
-		return fg_fail(error, DD_MALFORMED, "SEC optional field is not a string");
-	}
-	*out = fg_json_string(n);
-	return DD_OK;
+	return fg_json_type(v) == FG_JSON_NULL ? NULL : v;
 }
 
 static dd_status cik_value(const fg_json* v, uint64_t* out, dd_error* error)
@@ -313,7 +310,7 @@ static dd_status submissions(fg_client* c, uint64_t cik, dd_arena* arena, dd_are
 		return s;
 	}
 	s = recent_shape(get(get(tree, "filings"), "recent"), error);
-	if (s == DD_OK && get(tree, "cik") != NULL)
+	if (s == DD_OK && present(get(tree, "cik")) != NULL)
 	{
 		uint64_t actual = 0;
 		s = cik_value(get(tree, "cik"), &actual, error);
@@ -322,7 +319,7 @@ static dd_status submissions(fg_client* c, uint64_t cik, dd_arena* arena, dd_are
 			s = fg_fail(error, DD_MALFORMED, "SEC submissions CIK mismatch");
 		}
 	}
-	files = get(get(tree, "filings"), "files");
+	files = present(get(get(tree, "filings"), "files"));
 	if (s == DD_OK && files != NULL && fg_json_type(files) != FG_JSON_ARRAY)
 	{
 		s = fg_fail(error, DD_MALFORMED, "SEC submissions files must be an array");
@@ -589,16 +586,27 @@ static bool form_wanted(const filings_state* state, dd_string form)
 	return false;
 }
 
-/* Entry i of recent's array key, a string; false when it is not one. */
-static bool filing_field(const fg_json* recent, const char* key, size_t i, size_t n, dd_string* out)
+/* Entry i of recent's array key, a string; false when it is not one. An optional column may be absent or null, and an
+   optional entry may be null: either reads as an empty string. */
+static bool filing_field(const fg_json* recent, const char* key, size_t i, size_t n, bool optional, dd_string* out)
 {
-	const fg_json* array = get(recent, key);
+	const fg_json* array = present(get(recent, key));
 	const fg_json* v;
+	if (array == NULL && optional)
+	{
+		*out = dd_string_make(NULL, 0);
+		return true;
+	}
 	if (fg_json_type(array) != FG_JSON_ARRAY || fg_json_size(array) != n)
 	{
 		return false;
 	}
 	v = fg_json_at(array, i);
+	if (optional && fg_json_type(v) == FG_JSON_NULL)
+	{
+		*out = dd_string_make(NULL, 0);
+		return true;
+	}
 	if (fg_json_type(v) != FG_JSON_STRING)
 	{
 		return false;
@@ -624,8 +632,9 @@ static dd_status filing_page(filings_state* state, const fg_json* recent, dd_err
 		bool added = false;
 		memset(&f, 0, sizeof f);
 		f.cik = state->cik;
-		if (!filing_field(recent, "accessionNumber", i, n, &f.accession) ||
-		    !filing_field(recent, "form", i, n, &f.form) || !filing_field(recent, "filingDate", i, n, &f.filing_date))
+		if (!filing_field(recent, "accessionNumber", i, n, false, &f.accession) ||
+		    !filing_field(recent, "form", i, n, false, &f.form) ||
+		    !filing_field(recent, "filingDate", i, n, false, &f.filing_date))
 		{
 			return fg_fail(error, DD_MALFORMED, "Invalid SEC filing array entry");
 		}
@@ -642,10 +651,9 @@ static dd_status filing_page(filings_state* state, const fg_json* recent, dd_err
 		{
 			continue;
 		}
-		if (!filing_field(recent, "primaryDocument", i, n, &f.primary_document) ||
-		    (get(recent, "reportDate") != NULL && !filing_field(recent, "reportDate", i, n, &f.report_date)) ||
-		    (get(recent, "acceptanceDateTime") != NULL &&
-		     !filing_field(recent, "acceptanceDateTime", i, n, &f.acceptance_datetime)))
+		if (!filing_field(recent, "primaryDocument", i, n, false, &f.primary_document) ||
+		    !filing_field(recent, "reportDate", i, n, true, &f.report_date) ||
+		    !filing_field(recent, "acceptanceDateTime", i, n, true, &f.acceptance_datetime))
 		{
 			return fg_fail(error, DD_MALFORMED, "Invalid SEC filing array entry");
 		}
@@ -693,7 +701,7 @@ static dd_status older_file(const filings_state* state, const fg_json* files, si
 	{
 		return fg_fail(error, DD_MALFORMED, "Invalid SEC older submissions filename");
 	}
-	s = optional_string(file, "filingTo", &end, error);
+	s = fg_s_string(file, "filingTo", true, &end, error);
 	if (s != DD_OK)
 	{
 		return s;
@@ -858,7 +866,7 @@ static dd_status company_fact(fg_sec_companyfact* f, const fg_json* r, fg_sec_co
 {
 	dd_status s;
 	f->value = get(r, "val");
-	f->fiscal_year = get(r, "fy");
+	f->fiscal_year = present(get(r, "fy"));
 	if ((fg_json_type(f->value) != FG_JSON_NUMBER && fg_json_type(f->value) != FG_JSON_STRING) ||
 	    (f->fiscal_year != NULL && fg_json_type(f->fiscal_year) != FG_JSON_NUMBER))
 	{
@@ -871,23 +879,23 @@ static dd_status company_fact(fg_sec_companyfact* f, const fg_json* r, fg_sec_co
 	}
 	if (s == DD_OK)
 	{
-		s = optional_string(r, "start", &f->start, error);
+		s = fg_s_string(r, "start", true, &f->start, error);
 	}
 	if (s == DD_OK)
 	{
-		s = optional_string(r, "accn", &f->accession, error);
+		s = fg_s_string(r, "accn", true, &f->accession, error);
 	}
 	if (s == DD_OK)
 	{
-		s = optional_string(r, "form", &f->form, error);
+		s = fg_s_string(r, "form", true, &f->form, error);
 	}
 	if (s == DD_OK)
 	{
-		s = optional_string(r, "fp", &f->fiscal_period, error);
+		s = fg_s_string(r, "fp", true, &f->fiscal_period, error);
 	}
 	if (s == DD_OK)
 	{
-		s = optional_string(r, "frame", &f->frame, error);
+		s = fg_s_string(r, "frame", true, &f->frame, error);
 	}
 	if (s != DD_OK)
 	{
@@ -913,6 +921,24 @@ static dd_status company_fact(fg_sec_companyfact* f, const fg_json* r, fg_sec_co
 		return fg_fail(error, DD_MALFORMED, "SEC fact period starts after end");
 	}
 	return callback(user, f, error);
+}
+
+/* A member of text for display, empty when absent or null. Prose may hold line breaks, so unlike an identifier it is
+   taken as it is. */
+static dd_status optional_text(const fg_json* object, const char* key, dd_string* out, dd_error* error)
+{
+	const fg_json* n = get(object, key);
+	*out = dd_string_make(NULL, 0);
+	if (n == NULL || fg_json_type(n) == FG_JSON_NULL)
+	{
+		return DD_OK;
+	}
+	if (fg_json_type(n) != FG_JSON_STRING)
+	{
+		return fg_fail(error, DD_MALFORMED, "Invalid SEC fact text");
+	}
+	*out = fg_json_string(n);
+	return DD_OK;
 }
 
 dd_status fg_sec_companyfacts_extract(const fg_json* tree, fg_sec_companyfact_callback callback, void* user,
@@ -951,10 +977,10 @@ dd_status fg_sec_companyfacts_extract(const fg_json* tree, fg_sec_companyfact_ca
 			const fg_json* units;
 			f.name = fg_json_key(tags, ni);
 			payload = fg_json_get(tags, f.name);
-			s = optional_string(payload, "label", &f.label, error);
+			s = optional_text(payload, "label", &f.label, error);
 			if (s == DD_OK)
 			{
-				s = optional_string(payload, "description", &f.description, error);
+				s = optional_text(payload, "description", &f.description, error);
 			}
 			if (s != DD_OK)
 			{

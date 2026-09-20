@@ -1957,12 +1957,65 @@ dd_status fg_csv_parse(dd_string text, dd_arena* scratch, fg_csv_callback callba
 	return s;
 }
 
+static void name_sift(dd_string* e, size_t root, size_t end)
+{
+	for (;;)
+	{
+		size_t child = 2 * root + 1;
+		size_t best = root;
+		dd_string t;
+		if (child < end && compare(e[best], e[child]) < 0)
+		{
+			best = child;
+		}
+		if (child + 1 < end && compare(e[best], e[child + 1]) < 0)
+		{
+			best = child + 1;
+		}
+		if (best == root)
+		{
+			return;
+		}
+		t = e[root];
+		e[root] = e[best];
+		e[best] = t;
+		root = best;
+	}
+}
+
+/* Whether any two names are equal: heapsorted, then neighbours compared, so a wide header stays O(n log n). */
+static bool names_repeat(dd_string* e, size_t n)
+{
+	size_t i;
+	for (i = n / 2; i > 0; --i)
+	{
+		name_sift(e, i - 1, n);
+	}
+	for (i = n; i > 1; --i)
+	{
+		dd_string t = e[0];
+		e[0] = e[i - 1];
+		e[i - 1] = t;
+		name_sift(e, 0, i - 1);
+	}
+	for (i = 1; i < n; ++i)
+	{
+		if (compare(e[i - 1], e[i]) == 0)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
 dd_status fg_csv_header_copy(dd_view_string fields, dd_arena* arena, dd_view_string* out, dd_error* error)
 {
 	dd_string* copy;
+	dd_string* sorted;
 	dd_arena_mark mark;
+	dd_arena_mark copied;
 	size_t i;
-	size_t j;
+	bool repeated;
 	dd_status s = DD_OK;
 	if (out == NULL || arena == NULL)
 	{
@@ -1979,13 +2032,6 @@ dd_status fg_csv_header_copy(dd_view_string fields, dd_arena* arena, dd_view_str
 		{
 			return s;
 		}
-		for (j = 0; j < i; ++j)
-		{
-			if (compare(fields.p[i], fields.p[j]) == 0)
-			{
-				return fg_fail(error, DD_MALFORMED, "Duplicate CSV column name");
-			}
-		}
 	}
 	mark = dd_arena_save(arena);
 	copy = (dd_string*)dd_arena_array(arena, fields.len, sizeof(dd_string), 8);
@@ -2001,6 +2047,23 @@ dd_status fg_csv_header_copy(dd_view_string fields, dd_arena* arena, dd_view_str
 	{
 		dd_arena_restore(arena, mark);
 		return fg_fail(error, s, "Cannot allocate CSV columns");
+	}
+	/* The names are sorted in a second array above the copy, released once checked. */
+	copied = dd_arena_save(arena);
+	sorted = (dd_string*)dd_arena_array(arena, fields.len, sizeof(dd_string), 8);
+	if (sorted == NULL)
+	{
+		s = fg_arena_refusal(arena);
+		dd_arena_restore(arena, mark);
+		return fg_fail(error, s, "Cannot allocate CSV columns");
+	}
+	memcpy(sorted, copy, fields.len * sizeof(dd_string));
+	repeated = names_repeat(sorted, fields.len);
+	dd_arena_restore(arena, copied);
+	if (repeated)
+	{
+		dd_arena_restore(arena, mark);
+		return fg_fail(error, DD_MALFORMED, "Duplicate CSV column name");
 	}
 	out->p = copy;
 	out->len = fields.len;

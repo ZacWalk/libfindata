@@ -125,9 +125,10 @@ typedef dd_status (*fg_finra_callback)(void* user, const fg_finra_record* record
 /* The CFTC's Traders in Financial Futures (futures only) and FINRA's normalized margin statistics, by named columns.
    FINRA requires month (YYYY-MM or YYYY-MM-01) and debit_balances (USD millions); "Debit balances" and "Debit balances
    in millions" are also accepted. These FINRA names are ASCII case-insensitive; missing or ambiguous columns fail.
-   Grouped numbers are read; a bad required field fails (DD_MALFORMED) and a blank FINRA balance is missing. No lag of
-   three days or a month is guessed: supply a known-date column or a snapshot time. A known time earlier than the report
-   or month fails. Rows keep their order. HTML and ZIP input are refused. options may be null: comma-separated, every
+   Grouped numbers are read by the grammar of fg_s_grouped_count and fg_s_grouped_decimal (fg_source_utils.h), so a leading
+   zero other than a lone 0 is malformed. A bad required field fails (DD_MALFORMED) and a blank FINRA balance is missing.
+   No lag of three days or a month is guessed: supply a known-date column or a snapshot time. A known time earlier than the
+   report or month fails. Rows keep their order. HTML and ZIP input are refused. options may be null: comma-separated, every
    market, no known time. A tab-separated file is converted to CSV in scratch first. */
 dd_status fg_cftc_parse(dd_string text, const fg_positioning_options* options, dd_arena* scratch,
                         fg_cftc_callback callback, void* user, dd_error* error);

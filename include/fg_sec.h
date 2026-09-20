@@ -3,8 +3,9 @@
    SPDX-License-Identifier: MIT
 
    Every network call goes through fg_sec_get: the client's User-Agent and SEC's pacing. CIKs are positive and at most
-   ten decimal digits. A call that returns a tree builds it in arena, and holds the response in scratch only until it
-   returns; arena and scratch must differ. On failure *out is untouched. */
+   ten decimal digits. A JSON null in an optional member reads as absent, as a missing member does; a required member
+   that is null or of the wrong kind fails. A call that returns a tree builds it in arena, and holds the response in
+   scratch only until it returns; arena and scratch must differ. On failure *out is untouched. */
 
 #ifndef FG_SEC_H
 #define FG_SEC_H
@@ -35,8 +36,8 @@ typedef struct fg_sec_filing
 	dd_string form;
 	dd_string filing_date;
 	dd_string primary_document;
-	dd_string report_date;         /* empty when absent */
-	dd_string acceptance_datetime; /* empty when absent */
+	dd_string report_date;         /* empty when absent or null */
+	dd_string acceptance_datetime; /* empty when absent or null */
 } fg_sec_filing;
 
 typedef dd_status (*fg_sec_filing_callback)(void* user, const fg_sec_filing* filing, dd_error* error);
@@ -116,9 +117,11 @@ dd_status fg_html_to_markdown(dd_string html, dd_arena* scratch, dd_memory_file*
    double; decimals is precision, not rounding; scale, precision and the combined exponent are limited to 100000.
    Numeric transforms are resolved by their in-scope XML namespace and local name; only the implemented XBRL registry
    transforms are applied. Unsupported or unbound formats, nil facts, and unformatted dashes or N/A give value null.
-   Empty numeric text gives null except with fixed-zero. Malformed numeric text fails. A context without a definition
-   keeps its id alone. Continuations and ix:exclude are followed; a cycle or a missing link fails. No filing date is
-   inferred: join with the submissions for when a fact was known. Contexts and continuations are indexed in scratch. */
+   Empty numeric text gives null except with fixed-zero. Malformed numeric text fails. A sign of '-' negates a value
+   once: a minus, parentheses or U+2212 already in plain text leave it negative, and a zero is never negative. A context
+   without a definition keeps its id alone. Continuations and ix:exclude are followed; a cycle or a missing link fails. No
+   filing date is inferred: join with the submissions for when a fact was known. Contexts and continuations are indexed in
+   scratch. */
 dd_status fg_xbrl_extract(dd_string html, dd_arena* arena, dd_arena* scratch, fg_json** out, dd_error* error);
 
 #ifdef __cplusplus

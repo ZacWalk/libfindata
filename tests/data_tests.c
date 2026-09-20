@@ -571,6 +571,39 @@ static void data_csv(dd_test* t)
 	memset(&duplicate, 0, sizeof duplicate);
 	DD_EXPECT_STATUS(t, DD_MALFORMED, fg_csv_header_copy(fields, &arena, &duplicate, &error));
 	DD_EXPECT(t, duplicate.p == NULL);
+	{
+		/* A wide header: distinct names copy in order, and one repeat far from its first is found. */
+		enum
+		{
+			WIDE = 4096
+		};
+		dd_arena_mark mark = dd_arena_save(&scratch);
+		dd_string* names = (dd_string*)dd_arena_array(&scratch, WIDE, sizeof(dd_string), 8);
+		char* chars = (char*)dd_arena_alloc(&scratch, (size_t)WIDE * 8, 1);
+		dd_arena_mark copies = dd_arena_save(&arena);
+		size_t used = arena.used;
+		if (DD_EXPECT(t, names != NULL && chars != NULL))
+		{
+			for (i = 0; i < WIDE; ++i)
+			{
+				int n = snprintf(chars + i * 8, 8, "c%u", (unsigned)(WIDE - i));
+				names[i] = dd_string_make((const uint8_t*)(chars + i * 8), (size_t)n);
+			}
+			fields.p = names;
+			fields.len = WIDE;
+			if (DD_EXPECT_OK(t, fg_csv_header_copy(fields, &arena, &duplicate, &error)))
+			{
+				DD_EXPECT(t, duplicate.len == WIDE && dd_string_eq(duplicate.p[0], names[0]) &&
+				                 dd_string_eq(duplicate.p[WIDE - 1], names[WIDE - 1]));
+			}
+			dd_arena_restore(&arena, copies);
+			names[WIDE - 2] = names[1];
+			memset(&duplicate, 0, sizeof duplicate);
+			DD_EXPECT_STATUS(t, DD_MALFORMED, fg_csv_header_copy(fields, &arena, &duplicate, &error));
+			DD_EXPECT(t, duplicate.p == NULL && arena.used == used);
+		}
+		dd_arena_restore(&scratch, mark);
+	}
 	DD_EXPECT_OK(t, fg_csv_parse(text("\n\n\"\"\n,\na,b\n"), &scratch, csv_count_row, &rows, &error));
 	DD_EXPECT_EQ_U64(t, 3, rows);
 	for (i = 0; i < sizeof bad / sizeof bad[0]; ++i)

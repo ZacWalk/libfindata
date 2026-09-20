@@ -8,6 +8,10 @@
 
 static const char agent[] = "offline-sec-test (configured by caller)";
 
+/* The inline XBRL namespace, and a document element binding it to the ix prefix. */
+#define IX_URI "http://www.xbrl.org/2013/inlineXBRL"
+#define IX_HTML "<html xmlns:ix='" IX_URI "'>"
+
 static dd_string text(const char* s)
 {
 	return dd_string_cstr(s);
@@ -258,7 +262,10 @@ static void sec_html_cases(dd_test* t)
 	      "| A B C D | E   |\n| ------- | --- |\n"},
 	     {"<h2>Title</h2><p> spaced \t words </p><script>var a = '<';</script><p>After</p>",
 	      "## Title\nspaced words\nAfter\n"},
-	     {"<div hidden><div>hidden</div></div><p>visible</p><ix:header>metadata</ix:header>", "visible\n"},
+	     {IX_HTML "<div hidden><div>hidden</div></div><p>visible</p><ix:header>metadata</ix:header></html>",
+	      "visible\n"},
+	     {"<html xmlns:i='" IX_URI "'><i:header>metadata</i:header><p>visible</p></html>", "visible\n"},
+	     {"<div xmlns:ix='urn:other'><ix:header>kept</ix:header></div>", "kept\n"},
 	     {"<p>2 < 3 and 4 > 1</p>", "2 < 3 and 4 > 1\n"},
 	     {"<p>Form 10-Q | Financial data</p><table><tr><td>Form 10-Q</td><td>123</td></tr></table>",
 	      "| Form 10-Q | 123 |\n| --------- | --- |\n"},
@@ -342,9 +349,41 @@ typedef struct xbrl_case
 	const char* value; /* empty: null */
 } xbrl_case;
 
+/* The transformation registry's namespace, which the cases bind to the prefixes ixt, old and legacy. */
+static const char xbrl_registry[] = "http://www.xbrl.org/inlineXBRL/transformation/";
+
+/* One ix:nonFraction with attrs and text_value under the registry: its value is value's exact number, or null when value
+   is empty. */
+static void xbrl_value(dd_test* t, const char* attrs, const char* text_value, const char* value, dd_arena* arena,
+                       dd_arena* scratch)
+{
+	char html[1024];
+	fg_json* v = NULL;
+	dd_error e;
+	dd_arena_mark mark = dd_arena_save(arena);
+	(void)snprintf(html, sizeof html,
+	               "<html xmlns:ix='" IX_URI "' xmlns:ixt='%s2020-02-12' xmlns:old='%s2015-02-26' "
+	               "xmlns:legacy='%s2010-04-20'>"
+	               "<ix:nonFraction name='demo:Value' contextRef='unresolved' unitRef='USD' %s>%s</ix:nonFraction>"
+	               "</html>",
+	               xbrl_registry, xbrl_registry, xbrl_registry, attrs, text_value);
+	if (DD_EXPECT_OK(t, fg_xbrl_extract(text(html), arena, scratch, &v, &e)))
+	{
+		DD_EXPECT_EQ_U64(t, 1, fg_json_size(v));
+		if (value[0] != '\0')
+		{
+			DD_EXPECT_STR(t, value, fg_json_number_text(get(fg_json_at(v, 0), "value")));
+		}
+		else
+		{
+			DD_EXPECT(t, fg_json_type(get(fg_json_at(v, 0), "value")) == FG_JSON_NULL);
+		}
+	}
+	dd_arena_restore(arena, mark);
+}
+
 static void sec_xbrl_cases(dd_test* t)
 {
-	static const char registry_uri[] = "http://www.xbrl.org/inlineXBRL/transformation/";
 	static const xbrl_case cases[] = {{"format='ixt:num-dot-decimal'", "1,234.500", "1234.500"},
 	                                  {"format='ixt:num-dot-decimal' sign='-' scale='3' decimals='-3'", "1,234",
 	                                   "-1234e3"},
@@ -400,6 +439,9 @@ static void sec_xbrl_cases(dd_test* t)
 	     "<xbrli:context id='c'><xbrli:period><xbrli:instant>2023-02-29</xbrli:instant></xbrli:period></xbrli:context>",
 	     "<context id='c'><period><startDate>2024-03-31</startDate><endDate>2024-01-01</endDate></period></context>",
 	     "<context id='c'><period><instant>2024-01-01</instant><endDate>2024-01-02</endDate></period></context>",
+	     "<context id='c'><period><startDate>2024-01-01</startDate></period>"
+	     "<period><endDate>2024-03-31</endDate></period></context>",
+	     "<context id='c'><period><instant>2024-01-01</instant></period><period><forever/></period></context>",
 	     "<ix:nonNumeric>no name</ix:nonNumeric>"};
 	dd_arena arena;
 	dd_arena scratch;
@@ -411,32 +453,15 @@ static void sec_xbrl_cases(dd_test* t)
 	fg_test_arena(t, &scratch);
 	for (i = 0; i < sizeof cases / sizeof cases[0]; ++i)
 	{
-		dd_arena_mark mark = dd_arena_save(&arena);
-		(void)snprintf(html, sizeof html,
-		               "<html xmlns:ixt='%s2020-02-12' xmlns:old='%s2015-02-26' xmlns:legacy='%s2010-04-20'>"
-		               "<ix:nonFraction name='demo:Value' contextRef='unresolved' unitRef='USD' %s>%s</ix:nonFraction>"
-		               "</html>",
-		               registry_uri, registry_uri, registry_uri, cases[i].attrs, cases[i].text);
-		if (DD_EXPECT_OK(t, fg_xbrl_extract(text(html), &arena, &scratch, &v, &e)))
-		{
-			DD_EXPECT_EQ_U64(t, 1, fg_json_size(v));
-			if (cases[i].value[0] != '\0')
-			{
-				DD_EXPECT_STR(t, cases[i].value, fg_json_number_text(get(fg_json_at(v, 0), "value")));
-			}
-			else
-			{
-				DD_EXPECT(t, fg_json_type(get(fg_json_at(v, 0), "value")) == FG_JSON_NULL);
-			}
-		}
-		dd_arena_restore(&arena, mark);
+		xbrl_value(t, cases[i].attrs, cases[i].text, cases[i].value, &arena, &scratch);
 	}
 	for (i = 0; i < sizeof bad_formats / sizeof bad_formats[0]; ++i)
 	{
 		(void)snprintf(html, sizeof html,
-		               "<html xmlns:ixt='%s2020-02-12' xmlns:old='%s2015-02-26' xmlns:legacy='%s2010-04-20'>"
+		               "<html xmlns:ix='" IX_URI "' xmlns:ixt='%s2020-02-12' xmlns:old='%s2015-02-26' "
+		               "xmlns:legacy='%s2010-04-20'>"
 		               "<ix:nonFraction name='x' format='%s'>%s</ix:nonFraction></html>",
-		               registry_uri, registry_uri, registry_uri, bad_formats[i][0], bad_formats[i][1]);
+		               xbrl_registry, xbrl_registry, xbrl_registry, bad_formats[i][0], bad_formats[i][1]);
 		v = NULL;
 		DD_EXPECT_STATUS(t, DD_MALFORMED, fg_xbrl_extract(text(html), &arena, &scratch, &v, &e));
 		DD_EXPECT(t, v == NULL && arena.used == 0);
@@ -444,10 +469,10 @@ static void sec_xbrl_cases(dd_test* t)
 	{
 		dd_arena_mark mark = dd_arena_save(&arena);
 		(void)snprintf(html, sizeof html,
-		               "<html xmlns:alias='%s2022-02-16'><div xmlns:alias='urn:foreign'>"
+		               "<html xmlns:ix='" IX_URI "' xmlns:alias='%s2022-02-16'><div xmlns:alias='urn:foreign'>"
 		               "<ix:nonFraction name='x' format='alias:num-dot-decimal'>123</ix:nonFraction></div>"
 		               "<ix:nonFraction name='x' format='alias:num-dot-decimal'>1,234</ix:nonFraction></html>",
-		               registry_uri);
+		               xbrl_registry);
 		if (DD_EXPECT_OK(t, fg_xbrl_extract(text(html), &arena, &scratch, &v, &e)))
 		{
 			DD_EXPECT_EQ_U64(t, 2, fg_json_size(v));
@@ -458,22 +483,46 @@ static void sec_xbrl_cases(dd_test* t)
 	}
 	for (i = 0; i < sizeof bad / sizeof bad[0]; ++i)
 	{
+		(void)snprintf(html, sizeof html, IX_HTML "%s</html>", bad[i]);
 		v = NULL;
-		DD_EXPECT_STATUS(t, DD_MALFORMED, fg_xbrl_extract(text(bad[i]), &arena, &scratch, &v, &e));
+		DD_EXPECT_STATUS(t, DD_MALFORMED, fg_xbrl_extract(text(html), &arena, &scratch, &v, &e));
 		DD_EXPECT(t, v == NULL && arena.used == 0);
 	}
-	if (DD_EXPECT_OK(t,
-	                 fg_xbrl_extract(text("<ix:nonNumeric name='a' contextRef='c'>A<ix:nonNumeric name='b'>B"
-	                                      "</ix:nonNumeric>C</ix:nonNumeric>"
-	                                      "<context id='c'><period><instant>2024-01-01</instant></period></context>"),
-	                                 &arena, &scratch, &v, &e)))
+	/* Elements are inline XBRL by their namespace, not their prefix: any prefix bound to it, in its scope. */
+	{
+		static const char by_namespace[] =
+			"<html xmlns:i='" IX_URI "'><body xmlns='" IX_URI "'>"
+			"<i:nonFraction name='a'>1</i:nonFraction>"
+			"<ix:nonFraction name='unbound'>2</ix:nonFraction>"
+			"<div xmlns:ix='urn:other'><ix:nonNumeric name='foreign'>3</ix:nonNumeric></div>"
+			"<nonNumeric name='b' continuedAt='more'>B <i:exclude>dropped</i:exclude> <ix:exclude>kept</ix:exclude>"
+			"</nonNumeric>"
+			"<span xmlns:x='" IX_URI "'><x:continuation id='more'>C<x:exclude>dropped</x:exclude></x:continuation>"
+			"</span></body></html>";
+		dd_arena_mark mark = dd_arena_save(&arena);
+		if (DD_EXPECT_OK(t, fg_xbrl_extract(text(by_namespace), &arena, &scratch, &v, &e)))
+		{
+			DD_EXPECT_EQ_U64(t, 2, fg_json_size(v));
+			DD_EXPECT(t, same(get(fg_json_at(v, 0), "name"), "a"));
+			DD_EXPECT(t, number_same(get(fg_json_at(v, 0), "value"), "1"));
+			DD_EXPECT(t, same(get(fg_json_at(v, 1), "name"), "b"));
+			DD_EXPECT(t, same(get(fg_json_at(v, 1), "text"), "B kept C"));
+		}
+		dd_arena_restore(&arena, mark);
+	}
+	if (DD_EXPECT_OK(t, fg_xbrl_extract(text(IX_HTML "<ix:nonNumeric name='a' contextRef='c'>A<ix:nonNumeric name='b'>B"
+	                                                 "</ix:nonNumeric>C</ix:nonNumeric>"
+	                                                 "<context id='c'><period><instant>2024-01-01</instant></period>"
+	                                                 "</context></html>"),
+	                                    &arena, &scratch, &v, &e)))
 	{
 		DD_EXPECT(t, fg_json_size(v) == 2 && same(get(fg_json_at(v, 0), "text"), "ABC"));
 		DD_EXPECT(t, same(get(fg_json_at(v, 0), "instant"), "2024-01-01"));
 	}
 	v = NULL;
 	DD_EXPECT_STATUS(t, DD_LIMIT,
-	                 fg_xbrl_extract(text("<ix:nonFraction name='x' scale='99999999999999999999'>1</ix:nonFraction>"),
+	                 fg_xbrl_extract(text(IX_HTML "<ix:nonFraction name='x' scale='99999999999999999999'>1"
+	                                              "</ix:nonFraction></html>"),
 	                                 &arena, &scratch, &v, &e));
 	DD_EXPECT(t, v == NULL);
 	if (DD_EXPECT_OK(t, fg_xbrl_extract(text("<html>No facts</html>"), &arena, &scratch, &v, &e)))
@@ -484,6 +533,208 @@ static void sec_xbrl_cases(dd_test* t)
 	DD_EXPECT_EQ_U64(t, 0, scratch.used);
 	dd_arena_free(&scratch);
 	dd_arena_free(&arena);
+}
+
+/* A sign attribute of '-' negates a value once: text that already carries its minus, parentheses or U+2212 stays
+   negative, and a zero is never negative. */
+static void sec_xbrl_signs(dd_test* t)
+{
+	static const xbrl_case cases[] = {{"sign='-'", "1250", "-1250"},
+	                                  {"sign='-'", "-1250", "-1250"},
+	                                  {"sign='-'", "(1250)", "-1250"},
+	                                  {"sign='-'", "&#x2212;1250", "-1250"},
+	                                  {"sign='-' scale='-2'", "-1250", "-1250e-2"},
+	                                  {"sign='+'", "-1250", "-1250"},
+	                                  {"sign='+'", "1250", "1250"},
+	                                  {"format='ixt:num-dot-decimal' sign='-'", "1,250", "-1250"},
+	                                  {"format='old:zerodash' sign='-'", "&mdash;", "0"},
+	                                  {"sign='-'", "0", "0"},
+	                                  {"", "-0", "0"},
+	                                  {"", "-1250", "-1250"}};
+	dd_arena arena;
+	dd_arena scratch;
+	size_t i;
+	fg_test_arena(t, &arena);
+	fg_test_arena(t, &scratch);
+	for (i = 0; i < sizeof cases / sizeof cases[0]; ++i)
+	{
+		xbrl_value(t, cases[i].attrs, cases[i].text, cases[i].value, &arena, &scratch);
+	}
+	DD_EXPECT_EQ_U64(t, 0, scratch.used);
+	dd_arena_free(&scratch);
+	dd_arena_free(&arena);
+}
+
+/* What one fact's extraction saw: each fact, and how many had every optional member absent. */
+typedef struct absent_fact_state
+{
+	size_t count;
+	size_t absent;
+} absent_fact_state;
+
+static const char prose_label[] = "Net\tsales";
+static const char prose_description[] = "One.\nTwo.";
+
+static dd_status on_prose_fact(void* user, const fg_sec_companyfact* f, dd_error* e)
+{
+	if (!dd_string_eq(f->label, text(prose_label)) || !dd_string_eq(f->description, text(prose_description)))
+	{
+		return dd_fail(e, DD_INVALID_ARGUMENT, text("The text changed"));
+	}
+	*(size_t*)user += 1;
+	return DD_OK;
+}
+
+static dd_status on_absent_fact(void* user, const fg_sec_companyfact* f, dd_error* e)
+{
+	absent_fact_state* s = (absent_fact_state*)user;
+	s->count += 1;
+	if (f->has_start || f->period_start != 0 || f->label.len != 0 || f->description.len != 0 || f->form.len != 0 ||
+	    f->accession.len != 0 || f->fiscal_period.len != 0 || f->frame.len != 0 || f->fiscal_year != NULL ||
+	    !number_same(f->value, "123.4500"))
+	{
+		return dd_fail(e, DD_INVALID_ARGUMENT, text("Optional member is not absent"));
+	}
+	s->absent += 1;
+	return DD_OK;
+}
+
+/* A companyfacts tree with one fact of Revenues: payload and fact are members to insert, the fact's led by a comma. */
+static dd_status extract_members(const char* payload, const char* fact, fg_sec_companyfact_callback callback,
+                                 void* state, dd_arena* arena, dd_error* e)
+{
+	char json[768];
+	fg_json* tree = NULL;
+	dd_status s;
+	(void)snprintf(json, sizeof json,
+	               "{\"cik\":42,\"entityName\":\"X\",\"facts\":{\"us-gaap\":{\"Revenues\":{%s,\"units\":{\"USD\":[{"
+	               "\"end\":\"2024-03-31\",\"val\":123.4500,\"filed\":\"2024-05-01\"%s}]}}}}}",
+	               payload, fact);
+	s = fg_json_parse(text(json), arena, &tree, e);
+	return s == DD_OK ? fg_sec_companyfacts_extract(tree, callback, state, e) : s;
+}
+
+/* A null optional member is absent, as an omitted one is; a member of another kind still fails the extraction. */
+static void sec_optional_facts(dd_test* t)
+{
+	static const char* const bad[][2] = {{"\"label\":\"Revenue\"", ",\"start\":5"},
+	                                     {"\"label\":\"Revenue\"", ",\"frame\":{}"},
+	                                     {"\"label\":\"Revenue\"", ",\"fy\":\"2024\""},
+	                                     {"\"label\":[]", ""},
+	                                     {"\"label\":\"Revenue\",\"description\":7", ""}};
+	absent_fact_state state;
+	dd_arena arena;
+	dd_error e;
+	size_t prose = 0;
+	size_t i;
+	memset(&state, 0, sizeof state);
+	fg_test_arena(t, &arena);
+	DD_EXPECT_OK(t,
+	             extract_members("\"label\":null,\"description\":null",
+	                             ",\"start\":null,\"accn\":null,\"form\":null,\"fp\":null,\"frame\":null,\"fy\":null",
+	                             on_absent_fact, &state, &arena, &e));
+	DD_EXPECT(t, state.count == 1 && state.absent == 1);
+	for (i = 0; i < sizeof bad / sizeof bad[0]; ++i)
+	{
+		DD_EXPECT_STATUS(t, DD_MALFORMED, extract_members(bad[i][0], bad[i][1], on_absent_fact, &state, &arena, &e));
+	}
+	DD_EXPECT_EQ_U64(t, 1, state.count);
+	/* A label and a description are prose, so a line break in one is text like any other. */
+	DD_EXPECT_OK(t, extract_members("\"label\":\"Net\\tsales\",\"description\":\"One.\\nTwo.\"", "", on_prose_fact,
+	                                &prose, &arena, &e));
+	DD_EXPECT_EQ_U64(t, 1, prose);
+	dd_arena_free(&arena);
+}
+
+/* What a filings walk saw: each filing, and how many carried a report date or an acceptance time. */
+typedef struct dated_filings
+{
+	size_t count;
+	size_t report_dates;
+	size_t acceptances;
+} dated_filings;
+
+static dd_status on_dated_filing(void* user, const fg_sec_filing* f, dd_error* e)
+{
+	dated_filings* s = (dated_filings*)user;
+	if (f->cik != 42 || f->accession.len != 20 || s->count >= 8)
+	{
+		return dd_fail(e, DD_INVALID_ARGUMENT, text("Unexpected filing"));
+	}
+	s->count += 1;
+	s->report_dates += f->report_date.len != 0 ? 1u : 0u;
+	s->acceptances += f->acceptance_datetime.len != 0 ? 1u : 0u;
+	return DD_OK;
+}
+
+/* Null in the optional filing columns and older files is absent: a null entry, a null column, a null file end and a null
+   files array are read as the omitted ones are. A null required column or a column of another kind still fails. */
+static void sec_optional_filings(dd_test* t)
+{
+	static const char nulls[] =
+		"{\"cik\":null,\"filings\":{\"recent\":{\"accessionNumber\":[\"0000000042-24-000001\",\"0000000042-24-000002\"],"
+		"\"form\":[\"10-Q\",\"8-K\"],\"filingDate\":[\"2024-05-01\",\"2024-04-01\"],"
+		"\"primaryDocument\":[\"quarter.htm\",\"event.htm\"],\"reportDate\":[null,\"2024-04-01\"],"
+		"\"acceptanceDateTime\":null},\"files\":[{\"name\":\"CIK0000000042-submissions-001.json\","
+		"\"filingFrom\":\"2022-01-01\",\"filingTo\":null}]}}";
+	static const char no_files[] =
+		"{\"cik\":42,\"filings\":{\"recent\":{\"accessionNumber\":[\"0000000042-24-000001\"],\"form\":[\"10-Q\"],"
+		"\"filingDate\":[\"2024-05-01\"],\"primaryDocument\":[\"quarter.htm\"],\"reportDate\":null},\"files\":null}}";
+	static const char* const bad[] =
+		{"{\"filings\":{\"recent\":{\"accessionNumber\":[null],\"form\":[\"10-Q\"],\"filingDate\":[\"2024-05-01\"],"
+	     "\"primaryDocument\":[\"quarter.htm\"]}}}",
+	     "{\"filings\":{\"recent\":{\"accessionNumber\":[\"0000000042-24-000001\"],\"form\":[\"10-Q\"],"
+	     "\"filingDate\":[\"2024-05-01\"],\"primaryDocument\":[\"quarter.htm\"],\"reportDate\":[5]}}}",
+	     "{\"filings\":{\"recent\":{\"accessionNumber\":[\"0000000042-24-000001\"],\"form\":[\"10-Q\"],"
+	     "\"filingDate\":[\"2024-05-01\"],\"primaryDocument\":[\"quarter.htm\"],\"acceptanceDateTime\":\"2024\"}}}",
+	     "{\"filings\":{\"recent\":{\"accessionNumber\":[\"0000000042-24-000001\"],\"form\":[\"10-Q\"],"
+	     "\"filingDate\":[\"2024-05-01\"],\"primaryDocument\":[\"quarter.htm\"]},\"files\":5}}",
+	     "{\"cik\":43,\"filings\":{\"recent\":{\"accessionNumber\":[\"0000000042-24-000001\"],\"form\":[\"10-Q\"],"
+	     "\"filingDate\":[\"2024-05-01\"],\"primaryDocument\":[\"quarter.htm\"]}}}"};
+	static const dd_string all_forms[] = {DD_STR("")};
+	fg_test_fixture items[2];
+	fg_test_replay replay;
+	fg_test_clock clock;
+	fg_transport transport;
+	fg_client* client = NULL;
+	fg_sec_filings_options options;
+	dated_filings dated;
+	dd_arena scratch;
+	dd_error e;
+	size_t i;
+	items[0] = fixture("https://data.sec.gov/submissions/CIK0000000042.json", text(nulls), 200);
+	items[1] = fixture("https://data.sec.gov/submissions/CIK0000000042-submissions-001.json",
+	                   fg_test_text(t, "sec/older.json"), 200);
+	memset(&replay, 0, sizeof replay);
+	replay.items = items;
+	replay.count = 2;
+	memset(&clock, 0, sizeof clock);
+	memset(&options, 0, sizeof options);
+	options.forms = all_forms;
+	memset(&dated, 0, sizeof dated);
+	if (!DD_EXPECT_OK(t, make_client(t, &transport, &replay, &clock, true, &client)))
+	{
+		return;
+	}
+	fg_test_arena(t, &scratch);
+	DD_EXPECT_OK(t, fg_sec_filings(client, 42, &options, &scratch, on_dated_filing, &dated, &e));
+	DD_EXPECT(t, dated.count == 3 && dated.report_dates == 1 && dated.acceptances == 0 && replay.next == 2);
+	replay.items = items;
+	replay.count = 1;
+	replay.next = 0;
+	items[0].body = text(no_files);
+	memset(&dated, 0, sizeof dated);
+	DD_EXPECT_OK(t, fg_sec_filings(client, 42, &options, &scratch, on_dated_filing, &dated, &e));
+	DD_EXPECT(t, dated.count == 1 && dated.report_dates == 0 && replay.next == 1);
+	for (i = 0; i < sizeof bad / sizeof bad[0]; ++i)
+	{
+		items[0].body = text(bad[i]);
+		replay.next = 0;
+		DD_EXPECT_STATUS(t, DD_MALFORMED, fg_sec_filings(client, 42, &options, &scratch, on_dated_filing, &dated, &e));
+	}
+	DD_EXPECT_EQ_U64(t, 0, scratch.used);
+	fg_client_destroy(client, t->alloc);
+	dd_arena_free(&scratch);
 }
 
 static void sec_failures(dd_test* t)
@@ -907,8 +1158,15 @@ static void sec_bounded_inputs(dd_test* t)
 }
 
 static const dd_test_case sec_cases[] = {
-	{"acquisition", sec_acquisition}, {"html_cases", sec_html_cases},         {"xbrl_cases", sec_xbrl_cases},
-	{"failures", sec_failures},       {"document_paths", sec_document_paths}, {"bounded_inputs", sec_bounded_inputs},
+	{"acquisition", sec_acquisition},
+	{"html_cases", sec_html_cases},
+	{"xbrl_cases", sec_xbrl_cases},
+	{"xbrl_signs", sec_xbrl_signs},
+	{"optional_facts", sec_optional_facts},
+	{"optional_filings", sec_optional_filings},
+	{"failures", sec_failures},
+	{"document_paths", sec_document_paths},
+	{"bounded_inputs", sec_bounded_inputs},
 };
 
 const dd_test_suite fg_sec_suite = {"sec", sec_cases, sizeof sec_cases / sizeof sec_cases[0]};

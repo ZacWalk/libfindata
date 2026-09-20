@@ -100,15 +100,18 @@ What each source sends a provider, and the limits it keeps, are in
 - SEC requires a real User-Agent and spaces request starts by at least
   120 ms per client. If you run multiple clients, coordinate their combined
   rate. Companyfacts knowledge time comes from `filed`, not the period end.
+  A `null` in an optional SEC field reads as absent, as an omitted one does.
   Inline XBRL has no inferred filing date. Unsupported transforms produce
-  `value: null` with the original text and format. In Markdown, tables nested
-  in cells flatten.
+  `value: null` with the original text and format. A `sign="-"` negates a
+  value once, so text that already carries its minus stays negative. In
+  Markdown, tables nested in cells flatten.
 - ALFRED first-release mode never falls back to revised observations. Every
   page must confirm the requested vintage and continue in strictly ascending
   observation date order. Use `--latest` only when you want revised data.
 - CFTC and FINRA accept uncompressed CSV/TSV and explicit publication metadata.
-  They do not scrape landing pages or read Excel workbooks or historical CFTC
-  ZIP archives.
+  Grouped numbers take thousands separators in threes, with no leading zero
+  except a lone `0`; a malformed number fails the file. They do not scrape
+  landing pages or read Excel workbooks or historical CFTC ZIP archives.
 
 ### Preparing FINRA data
 

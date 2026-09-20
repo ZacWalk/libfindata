@@ -39,13 +39,22 @@ dd_status fg_s_timestamp(dd_string text, int64_t* out, uint32_t* nanoseconds, dd
    FG_S_TIME_TEXT bytes (DD_TOO_SMALL); years 0001 to 9999 (DD_INVALID_ARGUMENT). */
 dd_status fg_s_format_time(int64_t time, dd_slice_u8 out, bool date_only, dd_error* error);
 
-/* object's string member key: with optional, a missing or null member is an empty string; otherwise it must be a
-   nonempty string without control bytes (DD_MALFORMED). */
+/* object's string member key: with optional, a missing or null member is an empty string, and a present one may be empty
+   but must hold no control bytes; without optional it must be a nonempty string without control bytes (DD_MALFORMED). */
 dd_status fg_s_string(const fg_json* object, const char* key, bool optional, dd_string* out, dd_error* error);
 
 /* A finite double from a JSON number, or from a decimal's text through the same exact parser. */
 dd_status fg_s_double(const fg_json* value, double* out, dd_error* error);
 dd_status fg_s_decimal(dd_string text, double* out, dd_error* error);
+
+/* A grouped source number, as CFTC and FINRA write one: thousands separators in groups of three after a first group of
+   one to three digits, then an optional decimal part of digits. The integer part is a lone 0 or starts with a nonzero
+   digit, so a leading zero is malformed; spaces, tabs, CRs and LFs around the number are trimmed. A count is an exact
+   uint64: its decimal part, if any, must be zeros. A decimal is approximate beside its text. Malformed text, a decimal
+   part in a count that is not zeros, and a count beyond uint64 are DD_MALFORMED; a decimal beyond a double's range is
+   DD_LIMIT. *out is untouched on failure, and the working digits live in scratch until the caller restores it. */
+dd_status fg_s_grouped_count(dd_string text, dd_arena* scratch, uint64_t* out, dd_error* error);
+dd_status fg_s_grouped_decimal(dd_string text, dd_arena* scratch, double* out, dd_error* error);
 
 /* Appends &name=value, percent-encoded, to a URL that already has a query; name is a trusted literal. */
 dd_status fg_s_query(dd_memory_file* url, const char* name, dd_string value, dd_error* error);

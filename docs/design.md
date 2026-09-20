@@ -91,7 +91,8 @@ What a provider asks of a client is kept in the library, so an application canno
   apart, slept through its clock. A start is recorded before the transport runs, so a failed request counts too; a
   clock that cannot be read, runs backwards or stands still across a sleep is `DD_IO`, so a broken clock cannot hold
   the loop. The pacing is per client: an application with several clients keeps their combined rate itself.
-  `fg_sec_filings` follows an older submissions page unless its `filingTo` is before `since`, and each page once.
+  `fg_sec_filings` follows an older submissions page unless its `filingTo` is before `since`, and each page once; a null
+  `filingTo` is absent, so that page is followed.
 - **FRED**: the key travels in the query (`api_key`), so `fg_s_fetch` replaces a failed fetch's words, keeping its
   status. Each page asks for JSON and holds at most 100000 observations; at most 5000 pages are followed (`DD_LIMIT`).
   First release (`FG_FRED_FIRST_RELEASE`, the default) asks for every vintage's first value and never falls back to a
@@ -191,6 +192,7 @@ answers that way.
 | FRED | `src/fg_fred.c` | `base_url`, `fg_fred_observations` |
 | CFTC, FINRA | `src/fg_positioning.c` | `public_url`, `positioning_fetch`, `positioning_parse` |
 | Redacted fetches | `src/fg_source_utils.c` | `fg_s_fetch`, `fg_s_redact`, `fg_s_next` |
+| Optional fields, grouped numbers | `src/fg_source_utils.c` | `fg_s_string`, `grouped_digits`, `fg_s_grouped_count`, `fg_s_grouped_decimal` |
 | WinHTTP | `src/fg_os_win.c` | `fg_os_transport_open`, `winhttp_request`, `open_request`, `deadline` |
 | libcurl | `src/fg_os_curl.c` | `fg_os_transport_open`, `curl_request`, `request_options`, `curl_fail` |
 | The clock, file reads | `src/fg_os_win.c`, `src/fg_os_posix.c` | `fg_os_clock`, `fg_os_read_file` |

@@ -438,6 +438,223 @@ dd_status fg_html_close(dd_string html, const fg_html_tag* t, size_t* end, size_
 	return fg_fail(error, DD_MALFORMED, "Unterminated HTML element");
 }
 
+/* ---- Namespaces --------------------------------------------------------------------------------------------- */
+
+enum
+{
+	MAX_NAMESPACE_DEPTH = 128
+};
+
+static bool void_tag(const fg_html_tag* t);
+
+/* An xmlns attribute binds the default namespace or the exact, case-sensitive prefix. */
+static bool xmlns_prefix(dd_string attr, dd_string* prefix)
+{
+	if (fg_equal(attr, "xmlns"))
+	{
+		*prefix = dd_string_make(NULL, 0);
+		return true;
+	}
+	if (attr.len > 6 && memcmp(attr.p, "xmlns:", 6) == 0)
+	{
+		*prefix = fg_slice(attr, 6, attr.len);
+		return true;
+	}
+	return false;
+}
+
+static bool declares(dd_string attrs)
+{
+	size_t pos = 0;
+	dd_string key;
+	dd_string value;
+	dd_string prefix;
+	while (fg_html_attr_next(attrs, &pos, &key, &value))
+	{
+		if (xmlns_prefix(key, &prefix))
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+static dd_status scope_push(fg_xml_names* names, dd_arena* arena, fg_xml_scope scope, dd_error* error)
+{
+	if (names->count == names->cap)
+	{
+		size_t cap = names->cap != 0 ? names->cap * 2 : 8;
+		size_t old_bytes;
+		size_t new_bytes;
+		void* p;
+		if (cap < names->cap || !dd_mul_size(names->cap, sizeof(fg_xml_scope), &old_bytes) ||
+		    !dd_mul_size(cap, sizeof(fg_xml_scope), &new_bytes))
+		{
+			return fg_fail(error, DD_LIMIT, "Too many XML namespace declarations");
+		}
+		p = dd_arena_grow(arena, names->scopes, old_bytes, new_bytes, 8);
+		if (p == NULL)
+		{
+			return fg_fail(error, fg_arena_refusal(arena), "Allocating XML namespaces");
+		}
+		names->scopes = (fg_xml_scope*)p;
+		names->cap = cap;
+	}
+	names->scopes[names->count] = scope;
+	names->count += 1;
+	return DD_OK;
+}
+
+dd_status fg_xml_names_read(dd_string html, dd_arena* arena, fg_xml_names* names, dd_error* error)
+{
+	size_t i = 0;
+	size_t open = SIZE_MAX; /* the innermost declaring element still open */
+	memset(names, 0, sizeof *names);
+	while (i < html.len)
+	{
+		fg_html_tag t;
+		fg_xml_scope scope;
+		size_t depth = 1;
+		size_t k;
+		size_t after;
+		dd_status s;
+		if (!tag_start(html, i))
+		{
+			i += 1;
+			continue;
+		}
+		s = fg_html_tag_read(html, i, &t, error);
+		if (s != DD_OK)
+		{
+			return s;
+		}
+		i = t.end;
+		if (t.special || t.closing)
+		{
+			continue;
+		}
+		if (raw_text(&t))
+		{
+			size_t ignored;
+			s = raw_close(html, &t, &ignored, &i, error);
+			if (s != DD_OK)
+			{
+				return s;
+			}
+			continue;
+		}
+		if (!declares(t.attrs))
+		{
+			continue;
+		}
+		while (open != SIZE_MAX && t.start >= names->scopes[open].end)
+		{
+			open = names->scopes[open].parent;
+		}
+		for (k = open; k != SIZE_MAX; k = names->scopes[k].parent)
+		{
+			depth += 1;
+		}
+		if (depth > MAX_NAMESPACE_DEPTH)
+		{
+			return fg_fail(error, DD_LIMIT, "XML namespace nesting limit");
+		}
+		scope.attrs = t.attrs;
+		scope.start = t.start;
+		scope.parent = open;
+		if (void_tag(&t))
+		{
+			scope.end = t.end;
+		}
+		else if (fg_html_close(html, &t, &scope.end, &after, NULL) != DD_OK)
+		{
+			scope.end = html.len;
+		}
+		/* Misnested elements are held inside the one around them, so the scopes nest. */
+		if (open != SIZE_MAX && scope.end > names->scopes[open].end)
+		{
+			scope.end = names->scopes[open].end;
+		}
+		s = scope_push(names, arena, scope, error);
+		if (s != DD_OK)
+		{
+			return s;
+		}
+		open = names->count - 1;
+	}
+	return DD_OK;
+}
+
+/* The innermost declaring element holding pos: the last to start at or before it, or the nearest around that. */
+static size_t scope_at(const fg_xml_names* names, size_t pos)
+{
+	size_t lo = 0;
+	size_t hi = names->count;
+	size_t i;
+	while (lo < hi)
+	{
+		size_t mid = lo + (hi - lo) / 2;
+		if (names->scopes[mid].start <= pos)
+		{
+			lo = mid + 1;
+		}
+		else
+		{
+			hi = mid;
+		}
+	}
+	i = lo != 0 ? lo - 1 : SIZE_MAX;
+	while (i != SIZE_MAX && pos >= names->scopes[i].end)
+	{
+		i = names->scopes[i].parent;
+	}
+	return i;
+}
+
+dd_string fg_xml_uri(const fg_xml_names* names, size_t pos, dd_string prefix)
+{
+	size_t i = names != NULL ? scope_at(names, pos) : SIZE_MAX;
+	for (; i != SIZE_MAX; i = names->scopes[i].parent)
+	{
+		size_t at_attr = 0;
+		dd_string key;
+		dd_string value;
+		dd_string bound;
+		while (fg_html_attr_next(names->scopes[i].attrs, &at_attr, &key, &value))
+		{
+			if (xmlns_prefix(key, &bound) && dd_string_eq(prefix, bound))
+			{
+				return value;
+			}
+		}
+	}
+	return dd_string_make(NULL, 0);
+}
+
+bool fg_xml_ix(const fg_xml_names* names, const fg_html_tag* t, size_t base, const char* local)
+{
+	static const char ix[] = FG_IX_NAMESPACE;
+	uint8_t buffer[sizeof ix];
+	dd_memory_file uri;
+	dd_string prefix = dd_string_make(NULL, 0);
+	size_t i;
+	if (names == NULL || t->special || !fg_html_local_is(t, local))
+	{
+		return false;
+	}
+	for (i = 0; i < t->name.len; ++i)
+	{
+		if (t->name.p[i] == ':')
+		{
+			prefix = fg_slice(t->name, 0, i);
+			break;
+		}
+	}
+	dd_memory_file_fixed(&uri, (dd_slice_u8){buffer, sizeof buffer}, 0);
+	return fg_html_entities(fg_xml_uri(names, base + t->start, prefix), &uri, NULL) == DD_OK &&
+	       fg_equal(fg_text(&uri), ix);
+}
+
 /* ---- Entities and text -------------------------------------------------------------------------------------- */
 
 /* cp as UTF-8 into b, an invalid one as U+FFFD and a no-break space as a space; the bytes written. */
@@ -656,11 +873,11 @@ static dd_status decode_normalized(dd_string text, dd_memory_file* out, normaliz
 	return s;
 }
 
-dd_status fg_html_text(dd_string text, dd_memory_file* out, dd_error* error)
+dd_status fg_html_text(dd_string text, size_t base, const fg_xml_names* names, dd_memory_file* out, dd_error* error)
 {
 	normalizer n;
 	size_t i = 0;
-	size_t base = out->len;
+	size_t rollback = out->len;
 	dd_status s = DD_OK;
 	n.space = false;
 	n.cell = false;
@@ -683,7 +900,7 @@ dd_status fg_html_text(dd_string text, dd_memory_file* out, dd_error* error)
 			break;
 		}
 		i = t.end;
-		if (!t.closing && (fg_html_is(&t, "ix:exclude") || raw_text(&t)))
+		if (!t.closing && (fg_xml_ix(names, &t, base, "exclude") || raw_text(&t)))
 		{
 			size_t end;
 			s = fg_html_close(text, &t, &end, &i, error);
@@ -699,7 +916,7 @@ dd_status fg_html_text(dd_string text, dd_memory_file* out, dd_error* error)
 	}
 	if (s != DD_OK)
 	{
-		out->len = base;
+		out->len = rollback;
 	}
 	else if (out->len != 0 && out->p[out->len - 1] == ' ')
 	{
@@ -763,15 +980,16 @@ static bool void_tag(const fg_html_tag* t)
 	return false;
 }
 
-static bool remove_tag(const fg_html_tag* t)
+static bool remove_tag(const fg_html_tag* t, const fg_xml_names* names)
 {
-	return fg_html_is(t, "head") || raw_text(t) || fg_html_is(t, "ix:header") || fg_html_is(t, "ix:hidden") ||
-	       fg_html_is(t, "ix:references") || fg_html_is(t, "ix:resources") || fg_html_local_is(t, "context") ||
-	       fg_html_local_is(t, "unit") || hidden(t);
+	return fg_html_is(t, "head") || raw_text(t) || fg_xml_ix(names, t, 0, "header") ||
+	       fg_xml_ix(names, t, 0, "hidden") || fg_xml_ix(names, t, 0, "references") ||
+	       fg_xml_ix(names, t, 0, "resources") || fg_html_local_is(t, "context") || fg_html_local_is(t, "unit") ||
+	       hidden(t);
 }
 
-/* html without its comments, declarations, and the elements nobody sees. */
-static dd_status strip(dd_string html, dd_memory_file* out, dd_error* error)
+/* html without its comments, declarations, and the elements nobody sees; names places its inline XBRL elements. */
+static dd_status strip(dd_string html, const fg_xml_names* names, dd_memory_file* out, dd_error* error)
 {
 	size_t i = 0;
 	size_t start = 0;
@@ -795,7 +1013,7 @@ static dd_status strip(dd_string html, dd_memory_file* out, dd_error* error)
 			return s;
 		}
 		i = t.end;
-		if (!t.special && !t.closing && remove_tag(&t))
+		if (!t.special && !t.closing && remove_tag(&t, names))
 		{
 			size_t end;
 			if (!void_tag(&t))
@@ -1429,6 +1647,7 @@ dd_status fg_html_to_markdown(dd_string html, dd_arena* scratch, dd_memory_file*
 {
 	dd_memory_file stripped;
 	dd_memory_file walked;
+	fg_xml_names names;
 	dd_arena_mark mark;
 	size_t base;
 	dd_status s;
@@ -1445,7 +1664,11 @@ dd_status fg_html_to_markdown(dd_string html, dd_arena* scratch, dd_memory_file*
 	mark = dd_arena_save(scratch);
 	dd_memory_file_growable(&stripped, scratch);
 	dd_memory_file_growable(&walked, scratch);
-	s = strip(html, &stripped, error);
+	s = fg_xml_names_read(html, scratch, &names, error);
+	if (s == DD_OK)
+	{
+		s = strip(html, &names, &stripped, error);
+	}
 	if (s == DD_OK)
 	{
 		s = walk(fg_text(&stripped), scratch, &walked, error);

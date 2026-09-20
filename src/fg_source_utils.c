@@ -286,6 +286,121 @@ dd_status fg_s_decimal(dd_string text, double* out, dd_error* error)
 	return DD_OK;
 }
 
+static bool is_digit(char c)
+{
+	return c >= '0' && c <= '9';
+}
+
+/* A grouped source number's digits into clean, without its separators; see fg_s_grouped_count for the grammar. */
+static dd_status grouped_digits(dd_string text, dd_memory_file* clean, dd_error* error)
+{
+	size_t integer_end = 0;
+	size_t group = 0;
+	bool comma = false;
+	dd_status s = DD_OK;
+	size_t i;
+	if (text.p == NULL && text.len != 0)
+	{
+		return fg_fail(error, DD_INVALID_ARGUMENT, "Invalid source number input");
+	}
+	text = fg_s_trim(text);
+	while (integer_end < text.len && fg_at(text, integer_end) != '.')
+	{
+		integer_end += 1;
+	}
+	if (integer_end == 0)
+	{
+		return fg_fail(error, DD_MALFORMED, "Missing source number");
+	}
+	if (integer_end > 1 && fg_at(text, 0) == '0')
+	{
+		return fg_fail(error, DD_MALFORMED, "Leading zero in source number");
+	}
+	for (i = 0; i < integer_end; ++i)
+	{
+		char c = fg_at(text, i);
+		if (c == ',')
+		{
+			if (group == 0 || (comma ? group != 3 : group > 3))
+			{
+				return fg_fail(error, DD_MALFORMED, "Invalid digit group in source number");
+			}
+			comma = true;
+			group = 0;
+		}
+		else if (is_digit(c))
+		{
+			group += 1;
+		}
+		else
+		{
+			return fg_fail(error, DD_MALFORMED, "Invalid source number digit");
+		}
+	}
+	if (comma && group != 3)
+	{
+		return fg_fail(error, DD_MALFORMED, "Invalid digit group in source number");
+	}
+	if (integer_end < text.len)
+	{
+		size_t fraction = 0;
+		for (i = integer_end + 1; i < text.len; ++i)
+		{
+			if (!is_digit(fg_at(text, i)))
+			{
+				return fg_fail(error, DD_MALFORMED, "Invalid source decimal digit");
+			}
+			fraction += 1;
+		}
+		if (fraction == 0)
+		{
+			return fg_fail(error, DD_MALFORMED, "Missing source decimal digits");
+		}
+	}
+	for (i = 0; i < text.len && s == DD_OK; ++i)
+	{
+		if (fg_at(text, i) != ',')
+		{
+			s = fg_put_byte(clean, text.p[i], error);
+		}
+	}
+	return s;
+}
+
+dd_status fg_s_grouped_count(dd_string text, dd_arena* scratch, uint64_t* out, dd_error* error)
+{
+	dd_memory_file clean;
+	dd_status s;
+	if (out == NULL || scratch == NULL)
+	{
+		return fg_fail(error, DD_INVALID_ARGUMENT, "Missing grouped count output or scratch");
+	}
+	dd_memory_file_growable(&clean, scratch);
+	s = grouped_digits(text, &clean, error);
+	if (s == DD_OK && fg_number_u64(fg_text(&clean), out, NULL) != DD_OK)
+	{
+		s = fg_fail(error, DD_MALFORMED, "Source count is not a whole number in uint64 range");
+	}
+	return s;
+}
+
+dd_status fg_s_grouped_decimal(dd_string text, dd_arena* scratch, double* out, dd_error* error)
+{
+	dd_memory_file clean;
+	dd_status s;
+	if (out == NULL || scratch == NULL)
+	{
+		return fg_fail(error, DD_INVALID_ARGUMENT, "Missing grouped decimal output or scratch");
+	}
+	dd_memory_file_growable(&clean, scratch);
+	s = grouped_digits(text, &clean, error);
+	if (s == DD_OK)
+	{
+		s = fg_s_decimal(fg_text(&clean), out, error);
+	}
+	return s;
+}
+
 dd_status fg_s_query(dd_memory_file* url, const char* name, dd_string value, dd_error* error)
 {
 	size_t start;

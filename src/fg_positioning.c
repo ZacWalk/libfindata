@@ -39,87 +39,6 @@ typedef struct positioning_reader
 	bool header; /* row 0 has been read */
 } positioning_reader;
 
-/* A number with optional thousands separators - groups of three after a first of one to three digits - and an
-   optional decimal part, into clean without its separators. */
-static dd_status grouped_number(dd_string text, dd_memory_file* clean, dd_error* error)
-{
-	size_t i;
-	size_t integer_end = 0;
-	size_t first_comma = SIZE_MAX;
-	size_t group = 0;
-	text = fg_s_trim(text);
-	while (integer_end < text.len && text.p[integer_end] != '.')
-	{
-		integer_end += 1;
-	}
-	for (i = 0; i < integer_end; ++i)
-	{
-		uint8_t c = text.p[i];
-		if (c == ',')
-		{
-			if ((first_comma == SIZE_MAX && (group < 1 || group > 3)) || (first_comma != SIZE_MAX && group != 3))
-			{
-				return fg_fail(error, DD_MALFORMED, "Invalid grouped source number");
-			}
-			first_comma = i;
-			group = 0;
-		}
-		else if (c < '0' || c > '9')
-		{
-			return fg_fail(error, DD_MALFORMED, "Invalid positioning number");
-		}
-		else
-		{
-			group += 1;
-		}
-	}
-	if (first_comma != SIZE_MAX && group != 3)
-	{
-		return fg_fail(error, DD_MALFORMED, "Invalid grouped source number");
-	}
-	if (group == 0)
-	{
-		return fg_fail(error, DD_MALFORMED, "Missing positioning number");
-	}
-	for (i = 0; i < text.len; ++i)
-	{
-		uint8_t c = text.p[i];
-		dd_status s;
-		if (i > integer_end && (c < '0' || c > '9'))
-		{
-			return fg_fail(error, DD_MALFORMED, "Invalid positioning decimal");
-		}
-		if (c == ',')
-		{
-			continue;
-		}
-		s = fg_put_byte(clean, c, error);
-		if (s != DD_OK)
-		{
-			return s;
-		}
-	}
-	return DD_OK;
-}
-
-/* A grouped count; its digits in scratch, which the CSV parse restores after the record. */
-static dd_status count_number(positioning_reader* r, dd_string text, uint64_t* out, dd_error* error)
-{
-	dd_memory_file clean;
-	dd_status s;
-	dd_memory_file_growable(&clean, r->scratch);
-	s = grouped_number(text, &clean, error);
-	if (s != DD_OK)
-	{
-		return s;
-	}
-	if (fg_number_u64(fg_text(&clean), out, NULL) != DD_OK)
-	{
-		return fg_fail(error, DD_MALFORMED, "Invalid positioning count");
-	}
-	return DD_OK;
-}
-
 static bool contains(dd_string text, dd_string needle)
 {
 	size_t i;
@@ -276,7 +195,7 @@ static dd_status cftc_row(positioning_reader* r, dd_view_string fields, dd_error
 	s = fg_s_date(fg_s_trim(fields.p[r->columns[1]]), &record.report_date, error);
 	if (s == DD_OK)
 	{
-		s = count_number(r, fields.p[r->columns[2]], &record.open_interest, error);
+		s = fg_s_grouped_count(fields.p[r->columns[2]], r->scratch, &record.open_interest, error);
 	}
 	if (s == DD_OK)
 	{
@@ -295,7 +214,7 @@ static dd_status cftc_row(positioning_reader* r, dd_view_string fields, dd_error
 		size_t column = r->columns[CFTC_REQUIRED + i];
 		if (column != SIZE_MAX && fg_s_trim(fields.p[column]).len != 0)
 		{
-			s = count_number(r, fields.p[column], values[i], error);
+			s = fg_s_grouped_count(fields.p[column], r->scratch, values[i], error);
 			if (s != DD_OK)
 			{
 				return s;
@@ -334,13 +253,7 @@ static dd_status finra_row(positioning_reader* r, dd_view_string fields, dd_erro
 	record.has_debit_balances = fg_s_trim(record.debit_text).len != 0;
 	if (record.has_debit_balances)
 	{
-		dd_memory_file clean;
-		dd_memory_file_growable(&clean, r->scratch);
-		s = grouped_number(record.debit_text, &clean, error);
-		if (s == DD_OK)
-		{
-			s = fg_s_decimal(fg_text(&clean), &record.debit_balances, error);
-		}
+		s = fg_s_grouped_decimal(record.debit_text, r->scratch, &record.debit_balances, error);
 	}
 	if (s == DD_OK)
 	{
