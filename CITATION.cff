@@ -9,13 +9,14 @@ authors:
     website: "https://github.com/ZacWalk"
 repository-code: "https://github.com/ZacWalk/libfindata"
 abstract: >-
-  libfindata is a C11 library, with an example command-line program, that
+  libfindata is a C17 library, with an example command-line program, that
   acquires financial data for Windows and Linux applications: SEC EDGAR
   filings, inline XBRL and company facts, FRED and ALFRED first-release
   observations, and CFTC and FINRA positioning. It keeps exact decimal text and
   integer timestamps, and keeps when a record became known apart from the
-  period it describes. Requests go through an injectable transport, WinHTTP or
-  libcurl by default, and the application stores what it acquires.
+  period it describes. The library makes no system call: requests go through a
+  transport the caller provides - findata_os supplies WinHTTP or libcurl - and
+  the application stores what it acquires.
 keywords:
   - "financial data"
   - "SEC EDGAR"
@@ -24,5 +25,5 @@ keywords:
   - "ALFRED"
   - "CFTC"
   - "FINRA"
-  - "C11"
+  - "C17"
 license: MIT

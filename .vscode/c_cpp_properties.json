@@ -4,7 +4,7 @@
             "name": "Win32",
             "intelliSenseMode": "windows-msvc-x64",
             "compilerPath": "cl.exe",
-            "cStandard": "c11",
+            "cStandard": "c17",
             "cppStandard": "c++23",
             "compileCommands": "${workspaceFolder}/build/x64-windows/debug/compile_commands.json"
         },
@@ -12,7 +12,7 @@
             "name": "Linux",
             "intelliSenseMode": "linux-gcc-x64",
             "compilerPath": "/usr/bin/gcc",
-            "cStandard": "c11",
+            "cStandard": "c17",
             "cppStandard": "c++23",
             "compileCommands": "${workspaceFolder}/build/x64-linux/debug/compile_commands.json"
         }

@@ -1,221 +1,431 @@
-#include "fg_sources_internal.h"
+/* fg_positioning.c - the CFTC's Traders in Financial Futures and FINRA's margin statistics, from CSV or TSV.
+   SPDX-License-Identifier: MIT */
 
+#include "fg_sources.h"
+
+#include "fg_base.h"
+#include "fg_source_utils.h"
+
+enum
+{
+	CFTC_COLUMNS = 9,     /* the named columns read */
+	CFTC_REQUIRED = 3,    /* the first of them, which must be there */
+	CFTC_PARTICIPANTS = 6 /* the rest: the participant fields */
+};
+
+static const dd_string cftc_names[CFTC_COLUMNS] = {DD_STR("Market_and_Exchange_Names"),
+                                                   DD_STR("Report_Date_as_YYYY-MM-DD"),
+                                                   DD_STR("Open_Interest_All"),
+                                                   DD_STR("Dealer_Positions_Long_All"),
+                                                   DD_STR("Dealer_Positions_Short_All"),
+                                                   DD_STR("Asset_Mgr_Positions_Long_All"),
+                                                   DD_STR("Asset_Mgr_Positions_Short_All"),
+                                                   DD_STR("Lev_Money_Positions_Long_All"),
+                                                   DD_STR("Lev_Money_Positions_Short_All")};
+
+/* One parse: what row 0 resolved, and where the records go. */
 typedef struct positioning_reader
 {
 	const fg_positioning_options* options;
-	fg_csv_header* header;
-	size_t columns[9], known_column, width;
-	fg_cftc_callback cot_callback;
-	fg_finra_callback finra_callback;
+	dd_arena* scratch;
+	fg_cftc_callback cftc; /* null for FINRA */
+	fg_finra_callback finra;
 	void* user;
-	int cot;
+	size_t columns[CFTC_COLUMNS]; /* SIZE_MAX for a column the header lacks */
+	size_t month_column;
+	size_t debit_column;
+	size_t known_column; /* SIZE_MAX for none */
+	size_t width;
+	bool header; /* row 0 has been read */
 } positioning_reader;
 
-static fg_status grouped_number(fg_str text, fg_buffer* clean, fg_error* e)
+/* A number with optional thousands separators - groups of three after a first of one to three digits - and an
+   optional decimal part, into clean without its separators. */
+static dd_status grouped_number(dd_string text, dd_memory_file* clean, dd_error* error)
 {
-	size_t i, integer_end, first_comma = SIZE_MAX, group = 0;
-	fg_status s;
+	size_t i;
+	size_t integer_end = 0;
+	size_t first_comma = SIZE_MAX;
+	size_t group = 0;
 	text = fg_s_trim(text);
-	integer_end = 0;
-	while (integer_end < text.len && text.data[integer_end] != '.') ++integer_end;
+	while (integer_end < text.len && text.p[integer_end] != '.')
+	{
+		integer_end += 1;
+	}
 	for (i = 0; i < integer_end; ++i)
 	{
-		if (text.data[i] == ',')
+		uint8_t c = text.p[i];
+		if (c == ',')
 		{
 			if ((first_comma == SIZE_MAX && (group < 1 || group > 3)) || (first_comma != SIZE_MAX && group != 3))
-				return fg_fail(e, FG_PARSE, "Invalid grouped source number");
+			{
+				return fg_fail(error, DD_MALFORMED, "Invalid grouped source number");
+			}
 			first_comma = i;
 			group = 0;
 		}
+		else if (c < '0' || c > '9')
+		{
+			return fg_fail(error, DD_MALFORMED, "Invalid positioning number");
+		}
 		else
 		{
-			if (text.data[i] < '0' || text.data[i] > '9') return fg_fail(e, FG_PARSE, "Invalid positioning number");
-			++group;
+			group += 1;
 		}
 	}
-	if (first_comma != SIZE_MAX && group != 3) return fg_fail(e, FG_PARSE, "Invalid grouped source number");
-	if (!group) return fg_fail(e, FG_PARSE, "Missing positioning number");
+	if (first_comma != SIZE_MAX && group != 3)
+	{
+		return fg_fail(error, DD_MALFORMED, "Invalid grouped source number");
+	}
+	if (group == 0)
+	{
+		return fg_fail(error, DD_MALFORMED, "Missing positioning number");
+	}
 	for (i = 0; i < text.len; ++i)
 	{
-		if (i > integer_end && (text.data[i] < '0' || text.data[i] > '9'))
-			return fg_fail(e, FG_PARSE, "Invalid positioning decimal");
-		if (text.data[i] != ',' && (s = fg_buffer_append(clean, text.data + i, 1, e)) != FG_OK) return s;
-	}
-	return FG_OK;
-}
-static fg_status count_number(fg_str text, uint64_t* out, fg_error* e)
-{
-	fg_buffer clean = {0};
-	fg_json* v = NULL;
-	fg_status s = grouped_number(text, &clean, e);
-	if (s == FG_OK) s = fg_json_new_number(fg_s_view(&clean), &v, NULL);
-	if (s == FG_OK) s = fg_json_u64(v, out, NULL);
-	fg_buffer_free(&clean);
-	fg_json_free(v);
-	if (s != FG_OK) return fg_fail(e, s == FG_NOMEM ? FG_NOMEM : FG_PARSE, "Invalid positioning count");
-	return FG_OK;
-}
-static int contains(fg_str text, fg_str needle)
-{
-	size_t i;
-	if (!needle.len) return 1;
-	for (i = 0; i + needle.len <= text.len; ++i)
-		if (!memcmp(text.data + i, needle.data, needle.len)) return 1;
-	return 0;
-}
-static fg_status known_time(positioning_reader* r, const fg_str* fields, int* present, int64_t* out, fg_error* e)
-{
-	fg_str date = {0};
-	if (r->known_column != SIZE_MAX) date = fg_s_trim(fields[r->known_column]);
-	if (date.len)
-	{
-		*present = 1;
-		return fg_s_date(date, out, e);
-	}
-	*present = r->options->has_known_at != 0;
-	if (*present) *out = r->options->known_at;
-	return FG_OK;
-}
-static fg_status positioning_row(void* user, const fg_str* fields, size_t count, size_t row, fg_error* e)
-{
-	static const char* names[] =
-		{"Market_and_Exchange_Names",     "Report_Date_as_YYYY-MM-DD",    "Open_Interest_All",
-	     "Dealer_Positions_Long_All",     "Dealer_Positions_Short_All",   "Asset_Mgr_Positions_Long_All",
-	     "Asset_Mgr_Positions_Short_All", "Lev_Money_Positions_Long_All", "Lev_Money_Positions_Short_All"};
-	positioning_reader* r = (positioning_reader*)user;
-	size_t i;
-	fg_status s;
-	if (!row)
-	{
-		fg_str* trimmed;
-		if (count < 2) return fg_fail(e, FG_PARSE, "Positioning header has too few columns");
-		trimmed = (fg_str*)malloc(count * sizeof(*trimmed));
-		if (!trimmed) return fg_fail(e, FG_NOMEM, "Positioning header allocation failed");
-		for (i = 0; i < count; ++i) trimmed[i] = fg_s_trim(fields[i]);
-		s = fg_csv_header_create(trimmed, count, &r->header, e);
-		free(trimmed);
-		if (s != FG_OK) return s;
-		r->width = count;
-		if (r->cot)
-			for (i = 0; i < 9; ++i)
-			{
-				r->columns[i] = SIZE_MAX;
-				s = fg_csv_column(r->header, FG_STR(names[i]), r->columns + i, NULL);
-				if (s != FG_OK && i < 3) return fg_fail(e, FG_PARSE, "Missing required CFTC column");
-			}
-		r->known_column = SIZE_MAX;
-		if (r->options->known_date_column.len &&
-		    fg_csv_column(r->header, r->options->known_date_column, &r->known_column, NULL) != FG_OK)
-			return fg_fail(e, FG_PARSE, "Missing requested positioning known-date column");
-		return FG_OK;
-	}
-	if (count != r->width) return fg_fail(e, FG_PARSE, "Positioning row width differs from header");
-	if (r->cot)
-	{
-		fg_cftc_record record = {0};
-		uint64_t* values[6] = {&record.dealer_long,     &record.dealer_short,   &record.asset_mgr_long,
-		                       &record.asset_mgr_short, &record.lev_money_long, &record.lev_money_short};
-		record.market = fg_s_trim(fields[r->columns[0]]);
-		if (!record.market.len) return fg_fail(e, FG_PARSE, "Missing CFTC market");
-		if (!contains(record.market, r->options->market_contains)) return FG_OK;
-		if ((s = fg_s_date(fg_s_trim(fields[r->columns[1]]), &record.report_date, e)) != FG_OK ||
-		    (s = count_number(fields[r->columns[2]], &record.open_interest, e)) != FG_OK ||
-		    (s = known_time(r, fields, &record.has_knowledge_time, &record.knowledge_time, e)) != FG_OK)
+		uint8_t c = text.p[i];
+		dd_status s;
+		if (i > integer_end && (c < '0' || c > '9'))
+		{
+			return fg_fail(error, DD_MALFORMED, "Invalid positioning decimal");
+		}
+		if (c == ',')
+		{
+			continue;
+		}
+		s = fg_put_byte(clean, c, error);
+		if (s != DD_OK)
+		{
 			return s;
-		if (record.has_knowledge_time && record.knowledge_time < record.report_date)
-			return fg_fail(e, FG_PARSE, "CFTC knowledge time precedes report date");
-		for (i = 0; i < 6; ++i)
-			if (r->columns[i + 3] != SIZE_MAX && fg_s_trim(fields[r->columns[i + 3]]).len)
+		}
+	}
+	return DD_OK;
+}
+
+/* A grouped count; its digits in scratch, which the CSV parse restores after the record. */
+static dd_status count_number(positioning_reader* r, dd_string text, uint64_t* out, dd_error* error)
+{
+	dd_memory_file clean;
+	dd_status s;
+	dd_memory_file_growable(&clean, r->scratch);
+	s = grouped_number(text, &clean, error);
+	if (s != DD_OK)
+	{
+		return s;
+	}
+	if (fg_number_u64(fg_text(&clean), out, NULL) != DD_OK)
+	{
+		return fg_fail(error, DD_MALFORMED, "Invalid positioning count");
+	}
+	return DD_OK;
+}
+
+static bool contains(dd_string text, dd_string needle)
+{
+	size_t i;
+	if (needle.len == 0)
+	{
+		return true;
+	}
+	for (i = 0; i + needle.len <= text.len; ++i)
+	{
+		if (memcmp(text.p + i, needle.p, needle.len) == 0)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+/* A row's known time: its known-date column when that is filled, else the snapshot time when there is one. */
+static dd_status known_time(const positioning_reader* r, dd_view_string fields, bool* present, int64_t* out,
+                            dd_error* error)
+{
+	dd_string date = dd_string_make(NULL, 0);
+	if (r->known_column != SIZE_MAX)
+	{
+		date = fg_s_trim(fields.p[r->known_column]);
+	}
+	if (date.len != 0)
+	{
+		*present = true;
+		return fg_s_date(date, out, error);
+	}
+	*present = r->options->has_known_at;
+	if (*present)
+	{
+		*out = r->options->known_at;
+	}
+	return DD_OK;
+}
+
+static dd_status finra_columns(positioning_reader* r, dd_view_string header, dd_error* error)
+{
+	size_t i;
+	r->month_column = SIZE_MAX;
+	r->debit_column = SIZE_MAX;
+	for (i = 0; i < header.len; ++i)
+	{
+		dd_string name = header.p[i];
+		size_t* column = NULL;
+		if (fg_ascii_iequal(name, "month"))
+		{
+			column = &r->month_column;
+		}
+		else if (fg_ascii_iequal(name, "debit_balances") || fg_ascii_iequal(name, "debit balances") ||
+		         fg_ascii_iequal(name, "debit balances in millions"))
+		{
+			column = &r->debit_column;
+		}
+		if (column != NULL)
+		{
+			if (*column != SIZE_MAX)
 			{
-				if ((s = count_number(fields[r->columns[i + 3]], values[i], e)) != FG_OK) return s;
-				record.present |= 1u << i;
+				return fg_fail(error, DD_MALFORMED, "Ambiguous FINRA month or debit balances column");
 			}
-		return r->cot_callback(r->user, &record, e);
+			*column = i;
+		}
+	}
+	if (r->month_column == SIZE_MAX || r->debit_column == SIZE_MAX)
+	{
+		return fg_fail(error, DD_MALFORMED, "FINRA requires month and debit_balances columns");
+	}
+	return DD_OK;
+}
+
+/* Row 0: its names trimmed and checked in scratch, and the columns found. */
+static dd_status header_row(positioning_reader* r, dd_view_string fields, dd_error* error)
+{
+	dd_string* trimmed;
+	dd_view_string names;
+	dd_view_string header;
+	size_t i;
+	dd_status s;
+	if (fields.len < 2)
+	{
+		return fg_fail(error, DD_MALFORMED, "Positioning header has too few columns");
+	}
+	trimmed = (dd_string*)dd_arena_array(r->scratch, fields.len, sizeof(dd_string), 8);
+	if (trimmed == NULL)
+	{
+		return fg_fail(error, fg_arena_refusal(r->scratch), "Positioning header allocation failed");
+	}
+	for (i = 0; i < fields.len; ++i)
+	{
+		trimmed[i] = fg_s_trim(fields.p[i]);
+	}
+	names.p = trimmed;
+	names.len = fields.len;
+	s = fg_csv_header_copy(names, r->scratch, &header, error);
+	if (s != DD_OK)
+	{
+		return s;
+	}
+	if (r->cftc == NULL)
+	{
+		s = finra_columns(r, header, error);
+		if (s != DD_OK)
+		{
+			return s;
+		}
 	}
 	else
 	{
-		fg_finra_record record = {0};
-		fg_str month = fg_s_trim(fields[0]);
-		char date[11];
-		fg_buffer clean = {0};
-		if (month.len == 7)
+		for (i = 0; i < CFTC_COLUMNS; ++i)
 		{
-			memcpy(date, month.data, 7);
-			memcpy(date + 7, "-01", 4);
-			month = FG_STR(date);
+			r->columns[i] = SIZE_MAX;
+			if (fg_csv_column(header, cftc_names[i], &r->columns[i], NULL) != DD_OK && i < CFTC_REQUIRED)
+			{
+				return fg_fail(error, DD_MALFORMED, "Missing required CFTC column");
+			}
 		}
-		if ((s = fg_s_date(month, &record.month_date, e)) != FG_OK) return s;
-		if (month.data[8] != '0' || month.data[9] != '1')
-			return fg_fail(e, FG_PARSE, "FINRA month must start on day 01");
-		record.debit_text = fields[1];
-		record.has_debit_balances = fg_s_trim(fields[1]).len != 0;
-		if (record.has_debit_balances)
-		{
-			s = grouped_number(fields[1], &clean, e);
-			if (s == FG_OK) s = fg_s_decimal(fg_s_view(&clean), &record.debit_balances, e);
-			fg_buffer_free(&clean);
-			if (s != FG_OK) return s;
-		}
-		if ((s = known_time(r, fields, &record.has_knowledge_time, &record.knowledge_time, e)) != FG_OK) return s;
-		if (record.has_knowledge_time && record.knowledge_time < record.month_date)
-			return fg_fail(e, FG_PARSE, "FINRA knowledge time precedes month date");
-		return r->finra_callback(r->user, &record, e);
 	}
+	r->known_column = SIZE_MAX;
+	if (r->options->known_date_column.len != 0 &&
+	    fg_csv_column(header, r->options->known_date_column, &r->known_column, NULL) != DD_OK)
+	{
+		return fg_fail(error, DD_MALFORMED, "Missing requested positioning known-date column");
+	}
+	r->header = true;
+	r->width = fields.len;
+	return DD_OK;
 }
 
-/* Only adapts delimiters/escaping; fg_csv_parse still owns UTF-8 validation,
-   RFC4180 grammar, quoted field decoding, and row dispatch. */
-static fg_status tsv_to_csv(fg_str input, fg_buffer* csv, fg_error* e)
+static dd_status cftc_row(positioning_reader* r, dd_view_string fields, dd_error* error)
+{
+	fg_cftc_record record;
+	uint64_t* values[CFTC_PARTICIPANTS];
+	size_t i;
+	dd_status s;
+	memset(&record, 0, sizeof record);
+	values[0] = &record.dealer_long;
+	values[1] = &record.dealer_short;
+	values[2] = &record.asset_mgr_long;
+	values[3] = &record.asset_mgr_short;
+	values[4] = &record.lev_money_long;
+	values[5] = &record.lev_money_short;
+	record.market = fg_s_trim(fields.p[r->columns[0]]);
+	if (record.market.len == 0)
+	{
+		return fg_fail(error, DD_MALFORMED, "Missing CFTC market");
+	}
+	if (!contains(record.market, r->options->market_contains))
+	{
+		return DD_OK;
+	}
+	s = fg_s_date(fg_s_trim(fields.p[r->columns[1]]), &record.report_date, error);
+	if (s == DD_OK)
+	{
+		s = count_number(r, fields.p[r->columns[2]], &record.open_interest, error);
+	}
+	if (s == DD_OK)
+	{
+		s = known_time(r, fields, &record.has_knowledge_time, &record.knowledge_time, error);
+	}
+	if (s != DD_OK)
+	{
+		return s;
+	}
+	if (record.has_knowledge_time && record.knowledge_time < record.report_date)
+	{
+		return fg_fail(error, DD_MALFORMED, "CFTC knowledge time precedes report date");
+	}
+	for (i = 0; i < CFTC_PARTICIPANTS; ++i)
+	{
+		size_t column = r->columns[CFTC_REQUIRED + i];
+		if (column != SIZE_MAX && fg_s_trim(fields.p[column]).len != 0)
+		{
+			s = count_number(r, fields.p[column], values[i], error);
+			if (s != DD_OK)
+			{
+				return s;
+			}
+			record.present |= (uint32_t)1 << i;
+		}
+	}
+	return r->cftc(r->user, &record, error);
+}
+
+static dd_status finra_row(positioning_reader* r, dd_view_string fields, dd_error* error)
+{
+	fg_finra_record record;
+	dd_string month = fg_s_trim(fields.p[r->month_column]);
+	uint8_t date[10];
+	dd_status s;
+	memset(&record, 0, sizeof record);
+	if (month.len == 7)
+	{
+		memcpy(date, month.p, 7);
+		date[7] = '-';
+		date[8] = '0';
+		date[9] = '1';
+		month = dd_string_make(date, sizeof date);
+	}
+	s = fg_s_date(month, &record.month_date, error);
+	if (s != DD_OK)
+	{
+		return s;
+	}
+	if (month.p[8] != '0' || month.p[9] != '1')
+	{
+		return fg_fail(error, DD_MALFORMED, "FINRA month must start on day 01");
+	}
+	record.debit_text = fields.p[r->debit_column];
+	record.has_debit_balances = fg_s_trim(record.debit_text).len != 0;
+	if (record.has_debit_balances)
+	{
+		dd_memory_file clean;
+		dd_memory_file_growable(&clean, r->scratch);
+		s = grouped_number(record.debit_text, &clean, error);
+		if (s == DD_OK)
+		{
+			s = fg_s_decimal(fg_text(&clean), &record.debit_balances, error);
+		}
+	}
+	if (s == DD_OK)
+	{
+		s = known_time(r, fields, &record.has_knowledge_time, &record.knowledge_time, error);
+	}
+	if (s != DD_OK)
+	{
+		return s;
+	}
+	if (record.has_knowledge_time && record.knowledge_time < record.month_date)
+	{
+		return fg_fail(error, DD_MALFORMED, "FINRA knowledge time precedes month date");
+	}
+	return r->finra(r->user, &record, error);
+}
+
+static dd_status positioning_row(void* user, dd_view_string fields, size_t row_index, dd_error* error)
+{
+	positioning_reader* r = (positioning_reader*)user;
+	if (row_index == 0)
+	{
+		return header_row(r, fields, error);
+	}
+	if (fields.len != r->width)
+	{
+		return fg_fail(error, DD_MALFORMED, "Positioning row width differs from header");
+	}
+	return r->cftc != NULL ? cftc_row(r, fields, error) : finra_row(r, fields, error);
+}
+
+/* TSV as CSV, its delimiters and escaping alone adapted: fg_csv_parse still checks the UTF-8 and the grammar, decodes
+   quoted fields and hands out the rows. */
+static dd_status tsv_to_csv(dd_string input, dd_memory_file* csv, dd_error* error)
 {
 	size_t i = 0;
-	int start = 1, quoted = 0, plain = 0, closed = 0;
-	fg_status s;
-	if (input.len >= 3 && (unsigned char)input.data[0] == 0xef && (unsigned char)input.data[1] == 0xbb &&
-	    (unsigned char)input.data[2] == 0xbf)
-		i = 3;
-#define APP(p, n)                                                                                                      \
-	do                                                                                                                 \
-	{                                                                                                                  \
-		s = fg_buffer_append(csv, p, n, e);                                                                            \
-		if (s != FG_OK) return s;                                                                                      \
-	} while (0)
-	for (; i < input.len; ++i)
+	bool start = true;
+	bool quoted = false;
+	bool plain = false;
+	bool closed = false;
+	dd_status s = DD_OK;
+	if (input.len >= 3 && input.p[0] == 0xef && input.p[1] == 0xbb && input.p[2] == 0xbf)
 	{
-		char ch = input.data[i];
+		i = 3;
+	}
+	for (; i < input.len && s == DD_OK; ++i)
+	{
+		uint8_t ch = input.p[i];
 		if (start)
 		{
-			start = 0;
-			closed = 0;
+			start = false;
+			closed = false;
 			if (ch == '"')
 			{
-				quoted = 1;
-				APP(&ch, 1);
+				quoted = true;
+				s = fg_put_byte(csv, ch, error);
 				continue;
 			}
-			/* Preserve truly blank physical rows for the CSV parser to skip. */
+			/* A truly blank physical row is kept for the CSV parser to skip. */
 			if (ch == '\r' || ch == '\n')
 			{
-				APP(&ch, 1);
-				start = 1;
+				s = fg_put_byte(csv, ch, error);
+				start = true;
 				continue;
 			}
-			plain = 1;
-			APP("\"", 1);
+			plain = true;
+			s = fg_put_byte(csv, '"', error);
+			if (s != DD_OK)
+			{
+				continue;
+			}
 		}
 		if (quoted)
 		{
-			APP(&ch, 1);
-			if (ch == '"')
+			s = fg_put_byte(csv, ch, error);
+			if (s == DD_OK && ch == '"')
 			{
-				if (i + 1 < input.len && input.data[i + 1] == '"')
+				if (i + 1 < input.len && input.p[i + 1] == '"')
 				{
-					APP("\"", 1);
-					++i;
+					s = fg_put_byte(csv, '"', error);
+					i += 1;
 				}
 				else
 				{
-					quoted = 0;
-					closed = 1;
+					quoted = false;
+					closed = true;
 				}
 			}
 		}
@@ -223,115 +433,188 @@ static fg_status tsv_to_csv(fg_str input, fg_buffer* csv, fg_error* e)
 		{
 			if (plain)
 			{
-				APP("\"", 1);
-				plain = 0;
+				s = fg_put_byte(csv, '"', error);
+				plain = false;
 			}
-			if (ch == '\t') APP(",", 1);
-			else APP(&ch, 1);
-			start = 1;
-			closed = 0;
+			if (s == DD_OK)
+			{
+				s = fg_put_byte(csv, ch == '\t' ? (uint8_t)',' : ch, error);
+			}
+			start = true;
+			closed = false;
+		}
+		else if (closed || ch == '"')
+		{
+			s = fg_fail(error, DD_MALFORMED, "Malformed TSV quoting");
 		}
 		else
 		{
-			if (closed || ch == '"') return fg_fail(e, FG_PARSE, "Malformed TSV quoting");
-			APP(&ch, 1);
+			s = fg_put_byte(csv, ch, error);
 		}
 	}
-	if (plain) APP("\"", 1);
-	if (quoted) return fg_fail(e, FG_PARSE, "Unterminated TSV quote");
-	return FG_OK;
-#undef APP
-}
-static int valid_options(const fg_positioning_options* o)
-{
-	return !o || ((!o->delimiter || o->delimiter == ',' || o->delimiter == '\t') &&
-	              fg_s_valid(o->known_date_column, 0) && fg_s_valid(o->market_contains, 0));
-}
-static fg_status positioning_parse(fg_str text, const fg_positioning_options* o, positioning_reader* reader,
-                                   fg_error* e)
-{
-	fg_positioning_options defaults = {0};
-	fg_buffer csv = {0};
-	fg_str prefix;
-	fg_status s;
-	if (!o) o = &defaults;
-	if ((!text.data && text.len) || !valid_options(o)) return fg_fail(e, FG_INVALID, "Invalid positioning options");
-	prefix = text;
-	if (prefix.len >= 3 && !memcmp(prefix.data, "\xef\xbb\xbf", 3))
+	if (s == DD_OK && plain)
 	{
-		prefix.data += 3;
-		prefix.len -= 3;
+		s = fg_put_byte(csv, '"', error);
 	}
-	prefix = fg_s_trim(prefix);
-	if ((prefix.len && prefix.data[0] == '<') || (prefix.len >= 4 && !memcmp(prefix.data, "PK\x03\x04", 4)))
-		return fg_fail(e, FG_PARSE, "Positioning input must be plain CSV or TSV, not HTML or ZIP");
-	reader->options = o;
-	if (o->delimiter == '\t')
+	if (s == DD_OK && quoted)
 	{
-		s = tsv_to_csv(text, &csv, e);
-		if (s != FG_OK)
-		{
-			fg_buffer_free(&csv);
-			return s;
-		}
-		text = fg_s_view(&csv);
+		s = fg_fail(error, DD_MALFORMED, "Unterminated TSV quote");
 	}
-	s = fg_csv_parse(text, positioning_row, reader, e);
-	if (s == FG_OK && !reader->header) s = fg_fail(e, FG_PARSE, "Missing positioning header");
-	fg_csv_header_free(reader->header);
-	fg_buffer_free(&csv);
 	return s;
 }
-fg_status fg_cftc_parse(fg_str text, const fg_positioning_options* o, fg_cftc_callback cb, void* user, fg_error* e)
+
+static bool valid_options(const fg_positioning_options* o)
 {
-	positioning_reader r = {0};
-	if (!cb) return fg_fail(e, FG_INVALID, "Missing CFTC callback");
-	r.cot = 1;
-	r.cot_callback = cb;
-	r.user = user;
-	return positioning_parse(text, o, &r, e);
+	return o == NULL || ((o->delimiter == FG_DELIMITER_COMMA || o->delimiter == FG_DELIMITER_TAB) &&
+	                     fg_s_valid(o->known_date_column, false) && fg_s_valid(o->market_contains, false));
 }
-fg_status fg_finra_parse(fg_str text, const fg_positioning_options* o, fg_finra_callback cb, void* user, fg_error* e)
+
+static dd_status positioning_parse(dd_string text, const fg_positioning_options* options, dd_arena* scratch,
+                                   positioning_reader* reader, dd_error* error)
 {
-	positioning_reader r = {0};
-	if (!cb) return fg_fail(e, FG_INVALID, "Missing FINRA callback");
-	r.finra_callback = cb;
-	r.user = user;
-	return positioning_parse(text, o, &r, e);
+	fg_positioning_options defaults;
+	dd_string prefix;
+	dd_memory_file csv;
+	dd_arena_mark mark;
+	dd_status s = DD_OK;
+	memset(&defaults, 0, sizeof defaults);
+	defaults.delimiter = FG_DELIMITER_COMMA;
+	if (options == NULL)
+	{
+		options = &defaults;
+	}
+	if ((text.p == NULL && text.len != 0) || scratch == NULL || !valid_options(options))
+	{
+		return fg_fail(error, DD_INVALID_ARGUMENT, "Invalid positioning options");
+	}
+	prefix = text;
+	if (prefix.len >= 3 && memcmp(prefix.p, "\xef\xbb\xbf", 3) == 0)
+	{
+		prefix = fg_slice(prefix, 3, prefix.len);
+	}
+	prefix = fg_s_trim(prefix);
+	if ((prefix.len != 0 && prefix.p[0] == '<') || (prefix.len >= 4 && memcmp(prefix.p, "PK\x03\x04", 4) == 0))
+	{
+		return fg_fail(error, DD_MALFORMED, "Positioning input must be plain CSV or TSV, not HTML or ZIP");
+	}
+	reader->options = options;
+	reader->scratch = scratch;
+	mark = dd_arena_save(scratch);
+	if (options->delimiter == FG_DELIMITER_TAB)
+	{
+		dd_memory_file_growable(&csv, scratch);
+		s = tsv_to_csv(text, &csv, error);
+		text = fg_text(&csv);
+	}
+	if (s == DD_OK)
+	{
+		s = fg_csv_parse(text, scratch, positioning_row, reader, error);
+	}
+	if (s == DD_OK && !reader->header)
+	{
+		s = fg_fail(error, DD_MALFORMED, "Missing positioning header");
+	}
+	dd_arena_restore(scratch, mark);
+	return s;
 }
-static int public_url(fg_str url)
+
+static void reader_init(positioning_reader* r, fg_cftc_callback cftc, fg_finra_callback finra, void* user)
+{
+	memset(r, 0, sizeof *r);
+	r->cftc = cftc;
+	r->finra = finra;
+	r->user = user;
+	r->known_column = SIZE_MAX;
+}
+
+dd_status fg_cftc_parse(dd_string text, const fg_positioning_options* options, dd_arena* scratch,
+                        fg_cftc_callback callback, void* user, dd_error* error)
+{
+	positioning_reader r;
+	if (callback == NULL)
+	{
+		return fg_fail(error, DD_INVALID_ARGUMENT, "Missing CFTC callback");
+	}
+	reader_init(&r, callback, NULL, user);
+	return positioning_parse(text, options, scratch, &r, error);
+}
+
+dd_status fg_finra_parse(dd_string text, const fg_positioning_options* options, dd_arena* scratch,
+                         fg_finra_callback callback, void* user, dd_error* error)
+{
+	positioning_reader r;
+	if (callback == NULL)
+	{
+		return fg_fail(error, DD_INVALID_ARGUMENT, "Missing FINRA callback");
+	}
+	reader_init(&r, NULL, callback, user);
+	return positioning_parse(text, options, scratch, &r, error);
+}
+
+/* An https URL with a host and no credentials, backslash, space or escape in its authority. */
+static bool public_url(dd_string url)
 {
 	size_t end = 8;
-	if (!fg_s_valid(url, 1) || url.len <= 8 || memcmp(url.data, "https://", 8) != 0) return 0;
-	while (end < url.len && url.data[end] != '/' && url.data[end] != '?' && url.data[end] != '#')
+	if (!fg_s_valid(url, true) || url.len <= 8 || memcmp(url.p, "https://", 8) != 0)
 	{
-		if (url.data[end] == '@' || url.data[end] == '\\' || url.data[end] == ' ' || url.data[end] == '%') return 0;
-		++end;
+		return false;
+	}
+	while (end < url.len && url.p[end] != '/' && url.p[end] != '?' && url.p[end] != '#')
+	{
+		uint8_t c = url.p[end];
+		if (c == '@' || c == '\\' || c == ' ' || c == '%')
+		{
+			return false;
+		}
+		end += 1;
 	}
 	return end > 8;
 }
-fg_status fg_cftc_fetch(fg_client* c, fg_str url, const fg_positioning_options* o, fg_cftc_callback cb, void* user,
-                        fg_error* e)
+
+/* GETs url into scratch and parses its body, failure's words replaced with failure when the request fails. */
+static dd_status positioning_fetch(fg_client* client, dd_string url, const fg_positioning_options* options,
+                                   dd_arena* scratch, positioning_reader* reader, const char* failure, dd_error* error)
 {
-	fg_response r = {0};
-	fg_status s;
-	if (!c || !cb || !public_url(url) || !valid_options(o)) return fg_fail(e, FG_INVALID, "Invalid CFTC fetch options");
-	s = fg_get(c, url, NULL, 0, &r, e);
-	if (s == FG_OK) s = fg_cftc_parse(fg_s_view(&r.body), o, cb, user, e);
-	else fg_s_redact(e, s, "CFTC public fetch failed");
-	fg_response_free(&r);
+	fg_response response;
+	fg_header_list headers;
+	dd_arena_mark mark = dd_arena_save(scratch);
+	dd_status s;
+	headers.p = NULL;
+	headers.len = 0;
+	s = fg_get(client, url, headers, scratch, &response, error);
+	if (s == DD_OK)
+	{
+		s = positioning_parse(fg_text(&response.body), options, scratch, reader, error);
+	}
+	else
+	{
+		/* s is kept and returned: only the words change, for the transport's may hold the URL. */
+		(void)fg_s_redact(error, s, failure);
+	}
+	dd_arena_restore(scratch, mark);
 	return s;
 }
-fg_status fg_finra_fetch(fg_client* c, fg_str url, const fg_positioning_options* o, fg_finra_callback cb, void* user,
-                         fg_error* e)
+
+dd_status fg_cftc_fetch(fg_client* client, dd_string url, const fg_positioning_options* options, dd_arena* scratch,
+                        fg_cftc_callback callback, void* user, dd_error* error)
 {
-	fg_response r = {0};
-	fg_status s;
-	if (!c || !cb || !public_url(url) || !valid_options(o))
-		return fg_fail(e, FG_INVALID, "Invalid FINRA fetch options");
-	s = fg_get(c, url, NULL, 0, &r, e);
-	if (s == FG_OK) s = fg_finra_parse(fg_s_view(&r.body), o, cb, user, e);
-	else fg_s_redact(e, s, "FINRA public fetch failed");
-	fg_response_free(&r);
-	return s;
+	positioning_reader r;
+	if (client == NULL || callback == NULL || scratch == NULL || !public_url(url) || !valid_options(options))
+	{
+		return fg_fail(error, DD_INVALID_ARGUMENT, "Invalid CFTC fetch options");
+	}
+	reader_init(&r, callback, NULL, user);
+	return positioning_fetch(client, url, options, scratch, &r, "CFTC public fetch failed", error);
+}
+
+dd_status fg_finra_fetch(fg_client* client, dd_string url, const fg_positioning_options* options, dd_arena* scratch,
+                         fg_finra_callback callback, void* user, dd_error* error)
+{
+	positioning_reader r;
+	if (client == NULL || callback == NULL || scratch == NULL || !public_url(url) || !valid_options(options))
+	{
+		return fg_fail(error, DD_INVALID_ARGUMENT, "Invalid FINRA fetch options");
+	}
+	reader_init(&r, NULL, callback, user);
+	return positioning_fetch(client, url, options, scratch, &r, "FINRA public fetch failed", error);
 }

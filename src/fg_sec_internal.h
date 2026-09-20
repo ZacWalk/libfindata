@@ -1,28 +1,61 @@
+/* fg_sec_internal.h - what the SEC files share: dates, HTML tags and text, and the fields they build. Not part of the
+   public API.
+   SPDX-License-Identifier: MIT */
+
 #ifndef FG_SEC_INTERNAL_H
 #define FG_SEC_INTERNAL_H
+
 #include "fg_sec.h"
+
+#include "fg_base.h"
 
 typedef struct fg_html_tag
 {
-	fg_str name, attrs;
-	size_t start, end;
-	int closing, self_closing, special;
+	dd_string name;
+	dd_string attrs;
+	size_t start;
+	size_t end;
+	bool closing;
+	bool self_closing;
+	bool special; /* a comment, a declaration or a processing instruction */
 } fg_html_tag;
-int fg_sec_iequal(fg_str a, fg_str b);
-fg_str fg_sec_slice(fg_str s, size_t begin, size_t end);
-fg_str fg_sec_trim(fg_str s);
-int fg_sec_space(unsigned char c);
-fg_status fg_sec_utf8(fg_str s, fg_error* e);
-/* pos points at '<'; end points just past '>'. Quote/comment aware. */
-fg_status fg_html_tag_read(fg_str html, size_t pos, fg_html_tag* tag, fg_error* e);
-fg_str fg_html_attr(const fg_html_tag* tag, const char* name, int* present);
-int fg_html_is(const fg_html_tag* tag, const char* name);
-int fg_html_local_is(const fg_html_tag* tag, const char* name);
-fg_status fg_html_close(fg_str html, const fg_html_tag* tag, size_t* content_end, size_t* after, fg_error* e);
-fg_status fg_html_entities(fg_str text, fg_buffer* out, fg_error* e);
-fg_status fg_html_text(fg_str text, fg_buffer* out, fg_error* e);
-fg_status fg_sec_date(fg_str date, int64_t* out, fg_error* e);
-fg_status fg_sec_set_string(fg_json* obj, const char* key, fg_str text, fg_error* e);
-fg_status fg_sec_set_i64(fg_json* obj, const char* key, int64_t value, fg_error* e);
-fg_status fg_sec_set_value(fg_json* obj, const char* key, fg_json* value, fg_error* e);
+
+bool fg_sec_iequal(dd_string a, dd_string b);
+dd_string fg_sec_trim(dd_string text);
+bool fg_sec_space(uint8_t c);
+
+/* html must be UTF-8 without NUL. */
+dd_status fg_sec_utf8(dd_string html, dd_error* error);
+
+/* The tag at pos, which is a '<'; its end is just past the '>'. Quotes and comments are respected. */
+dd_status fg_html_tag_read(dd_string html, size_t pos, fg_html_tag* tag, dd_error* error);
+
+/* The value of attribute name, *present saying whether it is there (present may be null). */
+dd_string fg_html_attr(const fg_html_tag* tag, const char* name, bool* present);
+
+/* The next attribute's name and raw value from *pos within attrs. */
+bool fg_html_attr_next(dd_string attrs, size_t* pos, dd_string* name, dd_string* value);
+
+bool fg_html_is(const fg_html_tag* tag, const char* name);
+bool fg_html_local_is(const fg_html_tag* tag, const char* name); /* the name after any prefix: */
+
+/* Where the element tag opens ends: *content_end at its closing tag, *after just past it. */
+dd_status fg_html_close(dd_string html, const fg_html_tag* tag, size_t* content_end, size_t* after, dd_error* error);
+
+/* text with its entities decoded, appended to out; on failure out keeps its length. */
+dd_status fg_html_entities(dd_string text, dd_memory_file* out, dd_error* error);
+
+/* The visible text of an HTML fragment - entities decoded, whitespace collapsed, ix:exclude, scripts and styles
+   dropped - appended to out without a trailing space; on failure out keeps its length. */
+dd_status fg_html_text(dd_string text, dd_memory_file* out, dd_error* error);
+
+/* A YYYY-MM-DD date as UTC Unix seconds; DD_MALFORMED. */
+dd_status fg_sec_date(dd_string date, int64_t* out, dd_error* error);
+
+/* object[key] = a new value in arena. */
+dd_status fg_sec_set_value(fg_json* object, const char* key, fg_json* value, dd_error* error);
+dd_status fg_sec_set_string(dd_arena* arena, fg_json* object, const char* key, dd_string text, dd_error* error);
+dd_status fg_sec_set_i64(dd_arena* arena, fg_json* object, const char* key, int64_t value, dd_error* error);
+dd_status fg_sec_set_bool(dd_arena* arena, fg_json* object, const char* key, bool value, dd_error* error);
+
 #endif

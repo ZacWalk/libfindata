@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <!DOCTYPE html>
-<html><HEAD data-note="a > b"><title>REMOVE HEAD</title><script>removeHead()</script></HEAD>
+<html xmlns:ixt="http://www.xbrl.org/inlineXBRL/transformation/2020-02-12"><HEAD data-note="a > b"><title>REMOVE HEAD</title><script>removeHead()</script></HEAD>
 <body>
 <!-- REMOVE COMMENT -->
 <style>.remove {content: "<not-a-tag>"}</style>
@@ -27,7 +27,7 @@
 <table>
  <tr><th>Metric</th><th>Amount</th></tr>
  <tr><td>Revenue</td><td><ix:nonFraction name="us-gaap:Revenues" contextRef = "duration" unitRef='USD' decimals="-6" scale="6" format="ixt:num-dot-decimal"><span>84,000</span></ix:nonFraction></td></tr>
- <tr><td>Loss &amp; adjustments</td><td><IX:NONFRACTION NAME="us-gaap:NetIncomeLoss" CONTEXTREF="duration" UNITREF="USD" DECIMALS="INF" SCALE="-2" SIGN="-">(1,250)</IX:NONFRACTION></td></tr>
+ <tr><td>Loss &amp; adjustments</td><td><IX:NONFRACTION NAME="us-gaap:NetIncomeLoss" CONTEXTREF="duration" UNITREF="USD" DECIMALS="INF" SCALE="-2" SIGN="-" FORMAT="ixt:num-dot-decimal">1,250</IX:NONFRACTION></td></tr>
  <tr><td>Unescaped | pipe</td><td>12</td></tr>
  <tr><td>&nbsp;</td><td> </td></tr>
 </table>

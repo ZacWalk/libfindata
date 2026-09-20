@@ -1,286 +1,561 @@
+/* fg_sec.c - SEC EDGAR: tickers, submissions and filings, archive documents and companyfacts.
+   SPDX-License-Identifier: MIT */
+
 #include "fg_sec_internal.h"
+
+#include <inttypes.h>
 #include <stdio.h>
-#include <string.h>
 
 static const fg_json* get(const fg_json* v, const char* key)
 {
-	return fg_json_get(v, FG_STR(key));
+	return fg_json_get(v, dd_string_cstr(key));
 }
 
-fg_status fg_sec_set_value(fg_json* obj, const char* key, fg_json* value, fg_error* e)
+dd_status fg_sec_set_value(fg_json* object, const char* key, fg_json* value, dd_error* error)
 {
-	fg_status s = fg_json_set(obj, FG_STR(key), value, e);
-	if (s != FG_OK) fg_json_free(value);
-	return s;
+	return fg_json_set(object, dd_string_cstr(key), value, error);
 }
 
-fg_status fg_sec_set_string(fg_json* obj, const char* key, fg_str text, fg_error* e)
+dd_status fg_sec_set_string(dd_arena* arena, fg_json* object, const char* key, dd_string text, dd_error* error)
 {
 	fg_json* v = NULL;
-	fg_status s = fg_json_new_string(text, &v, e);
-	return s == FG_OK ? fg_sec_set_value(obj, key, v, e) : s;
+	dd_status s = fg_json_new_string(text, arena, &v, error);
+	return s == DD_OK ? fg_sec_set_value(object, key, v, error) : s;
 }
 
-fg_status fg_sec_set_i64(fg_json* obj, const char* key, int64_t value, fg_error* e)
+dd_status fg_sec_set_i64(dd_arena* arena, fg_json* object, const char* key, int64_t value, dd_error* error)
 {
 	fg_json* v = NULL;
-	fg_status s = fg_json_new_i64(value, &v, e);
-	return s == FG_OK ? fg_sec_set_value(obj, key, v, e) : s;
+	dd_status s = fg_json_new_i64(value, arena, &v, error);
+	return s == DD_OK ? fg_sec_set_value(object, key, v, error) : s;
 }
 
-static int digit(char c)
+dd_status fg_sec_set_bool(dd_arena* arena, fg_json* object, const char* key, bool value, dd_error* error)
+{
+	fg_json* v = NULL;
+	dd_status s = fg_json_new_bool(value, arena, &v, error);
+	return s == DD_OK ? fg_sec_set_value(object, key, v, error) : s;
+}
+
+static bool digit(char c)
 {
 	return c >= '0' && c <= '9';
 }
-static int cik_valid(uint64_t cik)
+
+static bool cik_valid(uint64_t cik)
 {
-	return cik && cik <= UINT64_C(9999999999);
+	return cik != 0 && cik <= UINT64_C(9999999999);
 }
 
-fg_status fg_sec_date(fg_str d, int64_t* out, fg_error* e)
+dd_status fg_sec_date(dd_string date, int64_t* out, dd_error* error)
 {
-	static const int lengths[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
-	int y, m, day, leap, adjusted, era, yoe, doy, doe;
+	static const int32_t lengths[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+	int32_t y;
+	int32_t m;
+	int32_t day;
+	int32_t adjusted;
+	int32_t era;
+	int32_t yoe;
+	int32_t doy;
+	int32_t doe;
+	bool leap;
 	size_t i;
-	if (!d.data || d.len != 10 || d.data[4] != '-' || d.data[7] != '-')
-		return fg_fail(e, FG_PARSE, "SEC date must be YYYY-MM-DD");
+	if (date.p == NULL || date.len != 10 || fg_at(date, 4) != '-' || fg_at(date, 7) != '-')
+	{
+		return fg_fail(error, DD_MALFORMED, "SEC date must be YYYY-MM-DD");
+	}
 	for (i = 0; i < 10; ++i)
-		if (i != 4 && i != 7 && !digit(d.data[i])) return fg_fail(e, FG_PARSE, "Invalid SEC date digit");
-	y = (d.data[0] - '0') * 1000 + (d.data[1] - '0') * 100 + (d.data[2] - '0') * 10 + d.data[3] - '0';
-	m = (d.data[5] - '0') * 10 + d.data[6] - '0';
-	day = (d.data[8] - '0') * 10 + d.data[9] - '0';
+	{
+		if (i != 4 && i != 7 && !digit(fg_at(date, i)))
+		{
+			return fg_fail(error, DD_MALFORMED, "Invalid SEC date digit");
+		}
+	}
+	y = (fg_at(date, 0) - '0') * 1000 + (fg_at(date, 1) - '0') * 100 + (fg_at(date, 2) - '0') * 10 +
+	    (fg_at(date, 3) - '0');
+	m = (fg_at(date, 5) - '0') * 10 + (fg_at(date, 6) - '0');
+	day = (fg_at(date, 8) - '0') * 10 + (fg_at(date, 9) - '0');
 	leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
-	if (y < 1 || m < 1 || m > 12 || day < 1 || day > lengths[m - 1] + (m == 2 && leap))
-		return fg_fail(e, FG_PARSE, "Invalid SEC calendar date");
-	adjusted = y - (m <= 2);
+	if (y < 1 || m < 1 || m > 12 || day < 1 || day > lengths[m - 1] + ((m == 2 && leap) ? 1 : 0))
+	{
+		return fg_fail(error, DD_MALFORMED, "Invalid SEC calendar date");
+	}
+	adjusted = y - (m <= 2 ? 1 : 0);
 	era = adjusted / 400;
 	yoe = adjusted - era * 400;
 	doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + day - 1;
 	doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
 	*out = ((int64_t)era * 146097 + doe - 719468) * 86400;
-	return FG_OK;
+	return DD_OK;
 }
 
-static fg_status required_string(const fg_json* v, const char* key, int nonempty, fg_str* out, fg_error* e)
+static dd_status required_string(const fg_json* v, const char* key, bool nonempty, dd_string* out, dd_error* error)
 {
 	const fg_json* n = get(v, key);
-	if (fg_json_type(n) != FG_JSON_STRING || (nonempty && !fg_json_string(n).len))
-		return fg_fail(e, FG_PARSE, "SEC payload is missing a required string");
+	if (fg_json_type(n) != FG_JSON_STRING || (nonempty && fg_json_string(n).len == 0))
+	{
+		return fg_fail(error, DD_MALFORMED, "SEC payload is missing a required string");
+	}
 	*out = fg_json_string(n);
-	return FG_OK;
+	return DD_OK;
 }
 
-static fg_status optional_string(const fg_json* v, const char* key, fg_str* out, fg_error* e)
+static dd_status optional_string(const fg_json* v, const char* key, dd_string* out, dd_error* error)
 {
 	const fg_json* n = get(v, key);
-	if (n && fg_json_type(n) != FG_JSON_STRING) return fg_fail(e, FG_PARSE, "SEC optional field is not a string");
+	if (n != NULL && fg_json_type(n) != FG_JSON_STRING)
+	{
+		return fg_fail(error, DD_MALFORMED, "SEC optional field is not a string");
+	}
 	*out = fg_json_string(n);
-	return FG_OK;
+	return DD_OK;
 }
 
-static fg_status cik_value(const fg_json* v, uint64_t* out, fg_error* e)
+static dd_status cik_value(const fg_json* v, uint64_t* out, dd_error* error)
 {
 	uint64_t n = 0;
-	fg_status s;
 	if (fg_json_type(v) == FG_JSON_STRING)
 	{
-		fg_str text = fg_json_string(v);
+		dd_string text = fg_json_string(v);
 		size_t i;
-		if (!text.len || text.len > 10) return fg_fail(e, FG_PARSE, "Invalid SEC CIK string");
+		if (text.len == 0 || text.len > 10)
+		{
+			return fg_fail(error, DD_MALFORMED, "Invalid SEC CIK string");
+		}
 		for (i = 0; i < text.len; ++i)
 		{
-			if (!digit(text.data[i])) return fg_fail(e, FG_PARSE, "Invalid SEC CIK digit");
-			n = n * 10 + (unsigned)(text.data[i] - '0');
+			if (!digit(fg_at(text, i)))
+			{
+				return fg_fail(error, DD_MALFORMED, "Invalid SEC CIK digit");
+			}
+			n = n * 10 + (uint64_t)(fg_at(text, i) - '0');
 		}
 	}
-	else
+	else if (fg_json_u64(v, &n, error) != DD_OK)
 	{
-		s = fg_json_u64(v, &n, e);
-		if (s != FG_OK) return fg_fail(e, FG_PARSE, "Invalid SEC CIK number");
+		return fg_fail(error, DD_MALFORMED, "Invalid SEC CIK number");
 	}
-	if (!cik_valid(n)) return fg_fail(e, FG_PARSE, "SEC CIK out of range");
+	if (!cik_valid(n))
+	{
+		return fg_fail(error, DD_MALFORMED, "SEC CIK out of range");
+	}
 	*out = n;
-	return FG_OK;
+	return DD_OK;
 }
 
-static fg_status fetch_json(fg_client* c, const char* url, fg_json** out, fg_error* e)
+/* GETs url from SEC into scratch and parses its body into arena; scratch is restored unless it is arena. */
+static dd_status fetch_json(fg_client* c, const char* url, dd_arena* arena, dd_arena* scratch, fg_json** out,
+                            dd_error* error)
 {
-	fg_response r = {0};
-	fg_status s;
-	if (!out) return fg_fail(e, FG_INVALID, "Missing SEC JSON output");
-	*out = NULL;
-	s = fg_sec_get(c, FG_STR(url), &r, e);
-	if (s == FG_OK) s = fg_json_parse((fg_str){r.body.data, r.body.len}, out, e);
-	fg_response_free(&r);
+	fg_response r;
+	dd_arena_mark mark = dd_arena_save(scratch);
+	dd_status s = fg_sec_get(c, dd_string_cstr(url), scratch, &r, error);
+	if (s == DD_OK)
+	{
+		s = fg_json_parse(fg_text(&r.body), arena, out, error);
+	}
+	if (arena != scratch)
+	{
+		dd_arena_restore(scratch, mark);
+	}
 	return s;
 }
 
-static fg_status ticker_shape(const fg_json* v, fg_error* e)
+static dd_status arenas_check(dd_arena* arena, dd_arena* scratch, fg_json** out, dd_error* error)
+{
+	if (out == NULL || arena == NULL || scratch == NULL || arena == scratch)
+	{
+		return fg_fail(error, DD_INVALID_ARGUMENT, "An SEC call needs an output and two arenas");
+	}
+	return DD_OK;
+}
+
+static dd_status ticker_shape(const fg_json* v, dd_error* error)
 {
 	size_t i;
-	if (fg_json_type(v) != FG_JSON_OBJECT) return fg_fail(e, FG_PARSE, "SEC tickers must be an object");
+	if (fg_json_type(v) != FG_JSON_OBJECT)
+	{
+		return fg_fail(error, DD_MALFORMED, "SEC tickers must be an object");
+	}
 	for (i = 0; i < fg_json_size(v); ++i)
 	{
 		const fg_json* row = fg_json_get(v, fg_json_key(v, i));
 		uint64_t cik;
-		fg_str text;
-		if (cik_value(get(row, "cik_str"), &cik, e) != FG_OK || required_string(row, "ticker", 1, &text, e) != FG_OK ||
-		    required_string(row, "title", 0, &text, e) != FG_OK)
-			return FG_PARSE;
+		dd_string text;
+		dd_status s = cik_value(get(row, "cik_str"), &cik, error);
+		if (s == DD_OK)
+		{
+			s = required_string(row, "ticker", true, &text, error);
+		}
+		if (s == DD_OK)
+		{
+			s = required_string(row, "title", false, &text, error);
+		}
+		if (s != DD_OK)
+		{
+			return DD_MALFORMED;
+		}
 	}
-	return FG_OK;
+	return DD_OK;
 }
 
-fg_status fg_sec_tickers(fg_client* c, fg_json** out, fg_error* e)
+dd_status fg_sec_tickers(fg_client* client, dd_arena* arena, dd_arena* scratch, fg_json** out, dd_error* error)
 {
-	fg_status s = fetch_json(c, "https://www.sec.gov/files/company_tickers.json", out, e);
-	if (s == FG_OK && (s = ticker_shape(*out, e)) != FG_OK)
+	fg_json* tree = NULL;
+	dd_arena_mark mark;
+	dd_status s = arenas_check(arena, scratch, out, error);
+	if (s != DD_OK)
 	{
-		fg_json_free(*out);
-		*out = NULL;
+		return s;
 	}
-	return s;
+	mark = dd_arena_save(arena);
+	s = fetch_json(client, "https://www.sec.gov/files/company_tickers.json", arena, scratch, &tree, error);
+	if (s == DD_OK)
+	{
+		s = ticker_shape(tree, error);
+	}
+	if (s != DD_OK)
+	{
+		dd_arena_restore(arena, mark);
+		return s;
+	}
+	*out = tree;
+	return DD_OK;
 }
 
-static int ticker_equal(fg_str a, fg_str b, int aliases)
+static bool ticker_equal(dd_string a, dd_string b, bool aliases)
 {
 	size_t i;
-	if (a.len != b.len) return 0;
+	if (a.len != b.len)
+	{
+		return false;
+	}
 	for (i = 0; i < a.len; ++i)
 	{
-		fg_str x = {a.data + i, 1}, y = {b.data + i, 1};
-		if (fg_sec_iequal(x, y)) continue;
-		if (aliases && (a.data[i] == '.' || a.data[i] == '/' || a.data[i] == '-') &&
-		    (b.data[i] == '.' || b.data[i] == '/' || b.data[i] == '-'))
+		char x = fg_at(a, i);
+		char y = fg_at(b, i);
+		if (fg_sec_iequal(fg_slice(a, i, i + 1), fg_slice(b, i, i + 1)))
+		{
 			continue;
-		return 0;
+		}
+		if (aliases && (x == '.' || x == '/' || x == '-') && (y == '.' || y == '/' || y == '-'))
+		{
+			continue;
+		}
+		return false;
 	}
-	return 1;
+	return true;
 }
 
-fg_status fg_sec_ticker_cik(const fg_json* v, fg_str ticker, uint64_t* out, fg_error* e)
+dd_status fg_sec_ticker_cik(const fg_json* tickers, dd_string ticker, uint64_t* out, dd_error* error)
 {
 	size_t i;
-	int pass;
-	fg_status s;
-	if (!out || !ticker.data || !ticker.len) return fg_fail(e, FG_INVALID, "Missing SEC ticker or CIK output");
-	if ((s = ticker_shape(v, e)) != FG_OK) return s;
+	size_t pass;
+	dd_status s;
+	if (out == NULL || ticker.p == NULL || ticker.len == 0)
+	{
+		return fg_fail(error, DD_INVALID_ARGUMENT, "Missing SEC ticker or CIK output");
+	}
+	s = ticker_shape(tickers, error);
+	if (s != DD_OK)
+	{
+		return s;
+	}
 	for (pass = 0; pass < 2; ++pass)
-		for (i = 0; i < fg_json_size(v); ++i)
+	{
+		for (i = 0; i < fg_json_size(tickers); ++i)
 		{
-			const fg_json* r = fg_json_get(v, fg_json_key(v, i));
-			if (ticker_equal(ticker, fg_json_string(get(r, "ticker")), pass))
-				return cik_value(get(r, "cik_str"), out, e);
+			const fg_json* r = fg_json_get(tickers, fg_json_key(tickers, i));
+			if (ticker_equal(ticker, fg_json_string(get(r, "ticker")), pass != 0))
+			{
+				return cik_value(get(r, "cik_str"), out, error);
+			}
 		}
-	return fg_fail(e, FG_NOT_FOUND, "SEC ticker not found");
+	}
+	return fg_fail(error, DD_NOT_FOUND, "SEC ticker not found");
 }
 
-static fg_status recent_shape(const fg_json* v, fg_error* e)
+static dd_status recent_shape(const fg_json* v, dd_error* error)
 {
-	static const char* keys[] = {"accessionNumber", "form", "filingDate", "primaryDocument"};
-	size_t i, n = fg_json_size(get(v, keys[0]));
-	if (fg_json_type(v) != FG_JSON_OBJECT) return fg_fail(e, FG_PARSE, "Missing SEC recent filings");
-	for (i = 0; i < sizeof(keys) / sizeof(keys[0]); ++i)
+	static const char* const keys[] = {"accessionNumber", "form", "filingDate", "primaryDocument"};
+	size_t i;
+	size_t n = fg_json_size(get(v, keys[0]));
+	if (fg_json_type(v) != FG_JSON_OBJECT)
+	{
+		return fg_fail(error, DD_MALFORMED, "Missing SEC recent filings");
+	}
+	for (i = 0; i < sizeof keys / sizeof keys[0]; ++i)
+	{
 		if (fg_json_type(get(v, keys[i])) != FG_JSON_ARRAY || fg_json_size(get(v, keys[i])) != n)
-			return fg_fail(e, FG_PARSE, "SEC filing arrays have inconsistent lengths");
-	return FG_OK;
+		{
+			return fg_fail(error, DD_MALFORMED, "SEC filing arrays have inconsistent lengths");
+		}
+	}
+	return DD_OK;
 }
 
-fg_status fg_sec_submissions(fg_client* c, uint64_t cik, fg_json** out, fg_error* e)
+/* The submissions of cik into arena, the response in scratch; the two may be one arena. */
+static dd_status submissions(fg_client* c, uint64_t cik, dd_arena* arena, dd_arena* scratch, fg_json** out,
+                             dd_error* error)
 {
 	char url[100];
-	fg_status s;
+	fg_json* tree = NULL;
 	const fg_json* files;
-	if (!out) return fg_fail(e, FG_INVALID, "Missing submissions output");
-	*out = NULL;
-	if (!cik_valid(cik)) return fg_fail(e, FG_INVALID, "Invalid CIK");
-	snprintf(url, sizeof(url), "https://data.sec.gov/submissions/CIK%010llu.json", (unsigned long long)cik);
-	s = fetch_json(c, url, out, e);
-	if (s != FG_OK) return s;
-	s = recent_shape(get(get(*out, "filings"), "recent"), e);
-	if (s == FG_OK && get(*out, "cik"))
+	dd_status s;
+	if (!cik_valid(cik))
+	{
+		return fg_fail(error, DD_INVALID_ARGUMENT, "Invalid CIK");
+	}
+	(void)snprintf(url, sizeof url, "https://data.sec.gov/submissions/CIK%010" PRIu64 ".json", cik);
+	s = fetch_json(c, url, arena, scratch, &tree, error);
+	if (s != DD_OK)
+	{
+		return s;
+	}
+	s = recent_shape(get(get(tree, "filings"), "recent"), error);
+	if (s == DD_OK && get(tree, "cik") != NULL)
 	{
 		uint64_t actual = 0;
-		s = cik_value(get(*out, "cik"), &actual, e);
-		if (s == FG_OK && actual != cik) s = fg_fail(e, FG_PARSE, "SEC submissions CIK mismatch");
+		s = cik_value(get(tree, "cik"), &actual, error);
+		if (s == DD_OK && actual != cik)
+		{
+			s = fg_fail(error, DD_MALFORMED, "SEC submissions CIK mismatch");
+		}
 	}
-	files = get(get(*out, "filings"), "files");
-	if (s == FG_OK && files && fg_json_type(files) != FG_JSON_ARRAY)
-		s = fg_fail(e, FG_PARSE, "SEC submissions files must be an array");
-	if (s != FG_OK)
+	files = get(get(tree, "filings"), "files");
+	if (s == DD_OK && files != NULL && fg_json_type(files) != FG_JSON_ARRAY)
 	{
-		fg_json_free(*out);
-		*out = NULL;
+		s = fg_fail(error, DD_MALFORMED, "SEC submissions files must be an array");
+	}
+	if (s == DD_OK)
+	{
+		*out = tree;
 	}
 	return s;
 }
 
-static int accession_valid(fg_str s)
+dd_status fg_sec_submissions(fg_client* client, uint64_t cik, dd_arena* arena, dd_arena* scratch, fg_json** out,
+                             dd_error* error)
 {
-	size_t i;
-	if (!s.data || s.len != 20) return 0;
-	for (i = 0; i < s.len; ++i)
-		if ((i == 10 || i == 13) ? s.data[i] != '-' : !digit(s.data[i])) return 0;
-	return 1;
+	dd_arena_mark mark;
+	dd_status s = arenas_check(arena, scratch, out, error);
+	if (s != DD_OK)
+	{
+		return s;
+	}
+	mark = dd_arena_save(arena);
+	s = submissions(client, cik, arena, scratch, out, error);
+	if (s != DD_OK)
+	{
+		dd_arena_restore(arena, mark);
+	}
+	return s;
 }
 
-static int filename_char(unsigned char c)
-{
-	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || digit((char)c) || c == '.' || c == '_' || c == '-';
-}
-
-static int filename_valid(fg_str s)
+static bool accession_valid(dd_string s)
 {
 	size_t i;
-	if (!s.data || !s.len || s.len > 255 || s.data[0] == '.') return 0;
+	if (s.p == NULL || s.len != 20)
+	{
+		return false;
+	}
 	for (i = 0; i < s.len; ++i)
 	{
-		unsigned char c = (unsigned char)s.data[i];
-		if (!filename_char(c)) return 0;
-		if (c == '.' && i && s.data[i - 1] == '.') return 0;
+		if ((i == 10 || i == 13) ? fg_at(s, i) != '-' : !digit(fg_at(s, i)))
+		{
+			return false;
+		}
 	}
-	return 1;
+	return true;
 }
 
-static int document_valid(fg_str s)
+static bool filename_char(char c)
 {
-	size_t i, start = 0;
-	if (!s.data || !s.len || s.len > 255) return 0;
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || digit(c) || c == '.' || c == '_' || c == '-';
+}
+
+static bool filename_valid(dd_string s)
+{
+	size_t i;
+	if (s.p == NULL || s.len == 0 || s.len > 255 || fg_at(s, 0) == '.')
+	{
+		return false;
+	}
+	for (i = 0; i < s.len; ++i)
+	{
+		char c = fg_at(s, i);
+		if (!filename_char(c) || (c == '.' && i != 0 && fg_at(s, i - 1) == '.'))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+static bool document_valid(dd_string s)
+{
+	size_t i;
+	size_t start = 0;
+	if (s.p == NULL || s.len == 0 || s.len > 255)
+	{
+		return false;
+	}
 	for (i = 0; i <= s.len; ++i)
 	{
-		if (i == s.len || s.data[i] == '/')
+		if (i == s.len || fg_at(s, i) == '/')
 		{
 			size_t n = i - start;
-			if (!n || (s.data[start] == '.' && (n == 1 || (n == 2 && s.data[start + 1] == '.')))) return 0;
+			if (n == 0 || (fg_at(s, start) == '.' && (n == 1 || (n == 2 && fg_at(s, start + 1) == '.'))))
+			{
+				return false;
+			}
 			start = i + 1;
 		}
-		else if (!filename_char((unsigned char)s.data[i])) return 0;
+		else if (!filename_char(fg_at(s, i)))
+		{
+			return false;
+		}
 	}
-	return 1;
+	return true;
 }
 
-fg_status fg_sec_filing_fetch(fg_client* c, uint64_t cik, fg_str acc, fg_str doc, fg_buffer* out, fg_error* e)
+dd_status fg_sec_filing_fetch(fg_client* client, uint64_t cik, dd_string accession, dd_string document, dd_arena* arena,
+                              dd_string* out, dd_error* error)
 {
-	fg_response r = {0};
-	char url[400], compact[19];
-	size_t i, j = 0;
-	fg_status s;
-	if (!out || !cik_valid(cik) || !accession_valid(acc) || !document_valid(doc))
-		return fg_fail(e, FG_INVALID, "Invalid SEC archive CIK, accession or document path");
-	for (i = 0; i < acc.len; ++i)
-		if (acc.data[i] != '-') compact[j++] = acc.data[i];
-	compact[j] = '\0';
-	snprintf(url, sizeof(url), "https://www.sec.gov/Archives/edgar/data/%llu/%s/%.*s", (unsigned long long)cik, compact,
-	         (int)doc.len, doc.data);
-	s = fg_sec_get(c, FG_STR(url), &r, e);
-	if (s == FG_OK)
+	fg_response r;
+	char url[400];
+	char compact[19];
+	size_t i;
+	size_t j = 0;
+	dd_arena_mark mark;
+	dd_status s;
+	if (out == NULL || arena == NULL || !cik_valid(cik) || !accession_valid(accession) || !document_valid(document))
 	{
-		fg_buffer_free(out);
-		*out = r.body;
-		memset(&r.body, 0, sizeof(r.body));
+		return fg_fail(error, DD_INVALID_ARGUMENT, "Invalid SEC archive CIK, accession or document path");
 	}
-	fg_response_free(&r);
-	return s;
+	for (i = 0; i < accession.len; ++i)
+	{
+		if (fg_at(accession, i) != '-')
+		{
+			compact[j] = fg_at(accession, i);
+			j += 1;
+		}
+	}
+	compact[j] = '\0';
+	(void)snprintf(url, sizeof url, "https://www.sec.gov/Archives/edgar/data/%" PRIu64 "/%s/%.*s", cik, compact,
+	               (int)document.len, (const char*)document.p);
+	mark = dd_arena_save(arena);
+	s = fg_sec_get(client, dd_string_cstr(url), arena, &r, error);
+	if (s != DD_OK)
+	{
+		dd_arena_restore(arena, mark);
+		return s;
+	}
+	*out = fg_text(&r.body);
+	return DD_OK;
+}
+
+/* ---- Filings ------------------------------------------------------------------------------------------------ */
+
+/* The accessions a filings walk has given, as an open-addressed set of their 18 digits plus one, 0 empty. */
+typedef struct accession_set
+{
+	uint64_t* slots;
+	size_t cap; /* a power of two */
+	size_t len;
+	dd_arena* arena;
+} accession_set;
+
+static uint64_t accession_key(dd_string accession)
+{
+	uint64_t key = 0;
+	size_t i;
+	for (i = 0; i < accession.len; ++i)
+	{
+		if (fg_at(accession, i) != '-')
+		{
+			key = key * 10 + (uint64_t)(fg_at(accession, i) - '0');
+		}
+	}
+	return key + 1;
+}
+
+static size_t set_home(uint64_t key, size_t cap)
+{
+	uint64_t h = key * UINT64_C(0x9E3779B97F4A7C15);
+	return (size_t)(h >> 32) & (cap - 1);
+}
+
+/* expected comes from the response, so it sizes the first table only up to 1 MiB; set_add grows past that. */
+static dd_status set_init(accession_set* set, dd_arena* arena, size_t expected, dd_error* error)
+{
+	size_t cap = 2048;
+	while (cap / 2 < expected && cap < ((size_t)1 << 17))
+	{
+		cap *= 2;
+	}
+	set->slots = (uint64_t*)dd_arena_array(arena, cap, sizeof(uint64_t), 8);
+	if (set->slots == NULL)
+	{
+		return fg_fail(error, fg_arena_refusal(arena), "Cannot allocate the SEC accession set");
+	}
+	set->cap = cap;
+	set->len = 0;
+	set->arena = arena;
+	return DD_OK;
+}
+
+/* Adds key; *added says whether it was new. Past half full the set grows, in a new piece of its arena. */
+static dd_status set_add(accession_set* set, uint64_t key, bool* added, dd_error* error)
+{
+	size_t i = set_home(key, set->cap);
+	while (set->slots[i] != 0)
+	{
+		if (set->slots[i] == key)
+		{
+			*added = false;
+			return DD_OK;
+		}
+		i = (i + 1) & (set->cap - 1);
+	}
+	if (set->len >= set->cap / 2)
+	{
+		size_t cap;
+		uint64_t* slots;
+		size_t j;
+		if (!dd_mul_size(set->cap, 4, &cap) || cap > SIZE_MAX / sizeof *slots)
+		{
+			return fg_fail(error, DD_LIMIT, "SEC accession set is too large");
+		}
+		slots = (uint64_t*)dd_arena_array(set->arena, cap, sizeof *slots, 8);
+		if (slots == NULL)
+		{
+			return fg_fail(error, fg_arena_refusal(set->arena), "Cannot grow the SEC accession set");
+		}
+		for (j = 0; j < set->cap; ++j)
+		{
+			if (set->slots[j] != 0)
+			{
+				size_t k = set_home(set->slots[j], cap);
+				while (slots[k] != 0)
+				{
+					k = (k + 1) & (cap - 1);
+				}
+				slots[k] = set->slots[j];
+			}
+		}
+		set->slots = slots;
+		set->cap = cap;
+		i = set_home(key, cap);
+		while (set->slots[i] != 0)
+		{
+			i = (i + 1) & (cap - 1);
+		}
+	}
+	set->slots[i] = key;
+	set->len += 1;
+	*added = true;
+	return DD_OK;
 }
 
 typedef struct filings_state
@@ -290,226 +565,425 @@ typedef struct filings_state
 	const fg_sec_filings_options* options;
 	fg_sec_filing_callback callback;
 	void* user;
-	fg_json* seen;
+	accession_set seen;
 } filings_state;
 
-static fg_status filing_page(filings_state* state, const fg_json* recent, fg_error* e)
+static bool form_wanted(const filings_state* state, dd_string form)
 {
-	size_t i, j, n;
-	fg_status s = recent_shape(recent, e);
-	if (s != FG_OK) return s;
+	size_t j;
+	if (state->options == NULL || state->options->forms == NULL)
+	{
+		return fg_equal(form, "10-K") || fg_equal(form, "10-Q");
+	}
+	if (state->options->form_count == 0)
+	{
+		return true;
+	}
+	for (j = 0; j < state->options->form_count; ++j)
+	{
+		if (dd_string_eq(form, state->options->forms[j]))
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+/* Entry i of recent's array key, a string; false when it is not one. */
+static bool filing_field(const fg_json* recent, const char* key, size_t i, size_t n, dd_string* out)
+{
+	const fg_json* array = get(recent, key);
+	const fg_json* v;
+	if (fg_json_type(array) != FG_JSON_ARRAY || fg_json_size(array) != n)
+	{
+		return false;
+	}
+	v = fg_json_at(array, i);
+	if (fg_json_type(v) != FG_JSON_STRING)
+	{
+		return false;
+	}
+	*out = fg_json_string(v);
+	return true;
+}
+
+static dd_status filing_page(filings_state* state, const fg_json* recent, dd_error* error)
+{
+	size_t i;
+	size_t n;
+	dd_status s = recent_shape(recent, error);
+	if (s != DD_OK)
+	{
+		return s;
+	}
 	n = fg_json_size(get(recent, "accessionNumber"));
 	for (i = 0; i < n; ++i)
 	{
-		fg_sec_filing f = {0};
-		int wanted = 0;
+		fg_sec_filing f;
 		int64_t filed;
-		fg_json* mark = NULL;
-		const char* keys[] = {"accessionNumber", "form",       "filingDate",
-		                      "primaryDocument", "reportDate", "acceptanceDateTime"};
-		fg_str* fields[] = {&f.accession,        &f.form,        &f.filing_date,
-		                    &f.primary_document, &f.report_date, &f.acceptance_datetime};
+		bool added = false;
+		memset(&f, 0, sizeof f);
 		f.cik = state->cik;
-		for (j = 0; j < 3; ++j)
+		if (!filing_field(recent, "accessionNumber", i, n, &f.accession) ||
+		    !filing_field(recent, "form", i, n, &f.form) || !filing_field(recent, "filingDate", i, n, &f.filing_date))
 		{
-			const fg_json *array = get(recent, keys[j]), *v;
-			if (fg_json_type(array) != FG_JSON_ARRAY || fg_json_size(array) != n ||
-			    fg_json_type(v = fg_json_at(array, i)) != FG_JSON_STRING)
-				return fg_fail(e, FG_PARSE, "Invalid SEC filing array entry");
-			*fields[j] = fg_json_string(v);
+			return fg_fail(error, DD_MALFORMED, "Invalid SEC filing array entry");
 		}
-		if (!f.form.len) return fg_fail(e, FG_PARSE, "Malformed SEC filing record");
-		if ((s = fg_sec_date(f.filing_date, &filed, e)) != FG_OK) return s;
-		if (filed < state->since) continue;
-		if (!state->options || !state->options->forms)
-			wanted = fg_str_equal(f.form, FG_STR("10-K")) || fg_str_equal(f.form, FG_STR("10-Q"));
-		else if (!state->options->form_count) wanted = 1;
-		else
-			for (j = 0; j < state->options->form_count; ++j)
-				if (fg_str_equal(f.form, state->options->forms[j])) wanted = 1;
-		if (!wanted) continue;
-		for (j = 3; j < 6; ++j)
+		if (f.form.len == 0)
 		{
-			const fg_json *array = get(recent, keys[j]), *v;
-			if (!array && j >= 4) continue;
-			if (fg_json_type(array) != FG_JSON_ARRAY || fg_json_size(array) != n ||
-			    fg_json_type(v = fg_json_at(array, i)) != FG_JSON_STRING)
-				return fg_fail(e, FG_PARSE, "Invalid SEC filing array entry");
-			*fields[j] = fg_json_string(v);
+			return fg_fail(error, DD_MALFORMED, "Malformed SEC filing record");
 		}
-		if (!accession_valid(f.accession) || (f.primary_document.len && !document_valid(f.primary_document)))
-			return fg_fail(e, FG_PARSE, "Malformed SEC filing record");
-		if (!f.primary_document.len || fg_json_get(state->seen, f.accession)) continue;
-		s = fg_json_new_bool(1, &mark, e);
-		if (s == FG_OK) s = fg_json_set(state->seen, f.accession, mark, e);
-		if (s != FG_OK)
+		s = fg_sec_date(f.filing_date, &filed, error);
+		if (s != DD_OK)
 		{
-			fg_json_free(mark);
 			return s;
 		}
-		if ((s = state->callback(state->user, &f, e)) != FG_OK) return s;
+		if (filed < state->since || !form_wanted(state, f.form))
+		{
+			continue;
+		}
+		if (!filing_field(recent, "primaryDocument", i, n, &f.primary_document) ||
+		    (get(recent, "reportDate") != NULL && !filing_field(recent, "reportDate", i, n, &f.report_date)) ||
+		    (get(recent, "acceptanceDateTime") != NULL &&
+		     !filing_field(recent, "acceptanceDateTime", i, n, &f.acceptance_datetime)))
+		{
+			return fg_fail(error, DD_MALFORMED, "Invalid SEC filing array entry");
+		}
+		if (!accession_valid(f.accession) || (f.primary_document.len != 0 && !document_valid(f.primary_document)))
+		{
+			return fg_fail(error, DD_MALFORMED, "Malformed SEC filing record");
+		}
+		if (f.primary_document.len == 0)
+		{
+			continue;
+		}
+		s = set_add(&state->seen, accession_key(f.accession), &added, error);
+		if (s != DD_OK)
+		{
+			return s;
+		}
+		if (!added)
+		{
+			continue;
+		}
+		s = state->callback(state->user, &f, error);
+		if (s != DD_OK)
+		{
+			return s;
+		}
 	}
-	return FG_OK;
+	return DD_OK;
 }
 
-fg_status fg_sec_filings(fg_client* c, uint64_t cik, const fg_sec_filings_options* options,
-                         fg_sec_filing_callback callback, void* user, fg_error* e)
+/* Whether files[i] is followed: a valid older-submissions name of cik, reaching since, not a name followed before. */
+static dd_status older_file(const filings_state* state, const fg_json* files, size_t i, const char* prefix,
+                            bool* follow, dd_string* name, dd_error* error)
 {
-	fg_json *root = NULL, *page = NULL, *seen_files = NULL;
+	const fg_json* file = fg_json_at(files, i);
+	dd_string end = dd_string_make(NULL, 0);
+	size_t plen = strlen(prefix);
+	dd_status s = required_string(file, "name", true, name, error);
+	*follow = false;
+	if (s != DD_OK)
+	{
+		return s;
+	}
+	if (!filename_valid(*name) || name->len <= plen + 5 || memcmp(name->p, prefix, plen) != 0 ||
+	    memcmp(name->p + name->len - 5, ".json", 5) != 0)
+	{
+		return fg_fail(error, DD_MALFORMED, "Invalid SEC older submissions filename");
+	}
+	s = optional_string(file, "filingTo", &end, error);
+	if (s != DD_OK)
+	{
+		return s;
+	}
+	if (end.len != 0)
+	{
+		int64_t to;
+		s = fg_sec_date(end, &to, error);
+		if (s != DD_OK)
+		{
+			return s;
+		}
+		if (to < state->since)
+		{
+			return DD_OK;
+		}
+	}
+	*follow = true;
+	return DD_OK;
+}
+
+dd_status fg_sec_filings(fg_client* client, uint64_t cik, const fg_sec_filings_options* options, dd_arena* scratch,
+                         fg_sec_filing_callback callback, void* user, dd_error* error)
+{
+	filings_state st;
+	fg_json* root = NULL;
 	const fg_json* files;
-	filings_state st = {0};
-	fg_status s;
-	size_t i;
+	dd_arena_mark start;
+	dd_string since = options != NULL && options->since.len != 0 ? options->since : dd_string_cstr("2022-01-01");
 	char prefix[32];
-	fg_str since = options && options->since.len ? options->since : FG_STR("2022-01-01");
-	if (!callback || (options && !options->forms && options->form_count))
-		return fg_fail(e, FG_INVALID, "Invalid SEC filing callback/options");
+	size_t i;
+	dd_status s;
+	if (callback == NULL || scratch == NULL || (options != NULL && options->forms == NULL && options->form_count != 0))
+	{
+		return fg_fail(error, DD_INVALID_ARGUMENT, "Invalid SEC filing callback/options");
+	}
+	memset(&st, 0, sizeof st);
 	st.cik = cik;
 	st.options = options;
 	st.callback = callback;
 	st.user = user;
-	if (fg_sec_date(since, &st.since, e) != FG_OK) return fg_fail(e, FG_INVALID, "Invalid SEC since date");
-	if ((s = fg_sec_submissions(c, cik, &root, e)) != FG_OK) return s;
-	if ((s = fg_json_new(FG_JSON_OBJECT, &st.seen, e)) != FG_OK) goto done;
-	s = filing_page(&st, get(get(root, "filings"), "recent"), e);
-	if (s != FG_OK || (options && options->recent_only)) goto done;
-	files = get(get(root, "filings"), "files");
-	if ((s = fg_json_new(FG_JSON_OBJECT, &seen_files, e)) != FG_OK) goto done;
-	snprintf(prefix, sizeof(prefix), "CIK%010llu-submissions-", (unsigned long long)cik);
-	for (i = 0; i < fg_json_size(files); ++i)
+	if (fg_sec_date(since, &st.since, error) != DD_OK)
 	{
-		const fg_json* file = fg_json_at(files, i);
-		fg_str name = {0}, end = {0};
-		int64_t to;
-		char url[340];
-		fg_json* mark = NULL;
-		if ((s = required_string(file, "name", 1, &name, e)) != FG_OK) goto done;
-		if (!filename_valid(name) || name.len <= strlen(prefix) + 5 || memcmp(name.data, prefix, strlen(prefix)) != 0 ||
-		    memcmp(name.data + name.len - 5, ".json", 5) != 0)
-		{
-			s = fg_fail(e, FG_PARSE, "Invalid SEC older submissions filename");
-			goto done;
-		}
-		if ((s = optional_string(file, "filingTo", &end, e)) != FG_OK) goto done;
-		if (end.len)
-		{
-			if ((s = fg_sec_date(end, &to, e)) != FG_OK) goto done;
-			if (to < st.since) continue;
-		}
-		if (fg_json_get(seen_files, name)) continue;
-		if ((s = fg_json_new_bool(1, &mark, e)) != FG_OK) goto done;
-		s = fg_json_set(seen_files, name, mark, e);
-		if (s != FG_OK)
-		{
-			fg_json_free(mark);
-			goto done;
-		}
-		snprintf(url, sizeof(url), "https://data.sec.gov/submissions/%.*s", (int)name.len, name.data);
-		if ((s = fetch_json(c, url, &page, e)) != FG_OK) goto done;
-		s = filing_page(&st, page, e);
-		fg_json_free(page);
-		page = NULL;
-		if (s != FG_OK) goto done;
+		return fg_fail(error, DD_INVALID_ARGUMENT, "Invalid SEC since date");
 	}
-done:
-	fg_json_free(root);
-	fg_json_free(page);
-	fg_json_free(st.seen);
-	fg_json_free(seen_files);
+	start = dd_arena_save(scratch);
+	s = submissions(client, cik, scratch, scratch, &root, error);
+	files = get(get(root, "filings"), "files");
+	if (s == DD_OK)
+	{
+		size_t expected = fg_json_size(get(get(get(root, "filings"), "recent"), "accessionNumber"));
+		size_t older_expected;
+		if ((options == NULL || !options->recent_only) && (!dd_mul_size(fg_json_size(files), 2048, &older_expected) ||
+		                                                   !dd_add_size(expected, older_expected, &expected)))
+		{
+			expected = SIZE_MAX; /* set_init caps this estimate before allocating. */
+		}
+		s = set_init(&st.seen, scratch, expected, error);
+	}
+	if (s == DD_OK)
+	{
+		s = filing_page(&st, get(get(root, "filings"), "recent"), error);
+	}
+	(void)snprintf(prefix, sizeof prefix, "CIK%010" PRIu64 "-submissions-", cik);
+	for (i = 0; s == DD_OK && (options == NULL || !options->recent_only) && i < fg_json_size(files); ++i)
+	{
+		dd_string name;
+		bool follow = false;
+		bool repeated = false;
+		size_t j;
+		s = older_file(&st, files, i, prefix, &follow, &name, error);
+		for (j = 0; s == DD_OK && follow && j < i && !repeated; ++j)
+		{
+			dd_string earlier;
+			bool earlier_followed = false;
+			if (older_file(&st, files, j, prefix, &earlier_followed, &earlier, NULL) == DD_OK && earlier_followed &&
+			    dd_string_eq(earlier, name))
+			{
+				repeated = true;
+			}
+		}
+		if (s == DD_OK && follow && !repeated)
+		{
+			char url[340];
+			fg_json* page = NULL;
+			uint64_t* slots = st.seen.slots;
+			dd_arena_mark mark = dd_arena_save(scratch);
+			(void)snprintf(url, sizeof url, "https://data.sec.gov/submissions/%.*s", (int)name.len,
+			               (const char*)name.p);
+			s = fetch_json(client, url, scratch, scratch, &page, error);
+			if (s == DD_OK)
+			{
+				s = filing_page(&st, page, error);
+			}
+			/* The page goes back, unless the set grew into the memory after it. */
+			if (st.seen.slots == slots)
+			{
+				dd_arena_restore(scratch, mark);
+			}
+		}
+	}
+	dd_arena_restore(scratch, start);
 	return s;
 }
 
-static fg_status company_shape(const fg_json* root, uint64_t* cik, fg_error* e)
+/* ---- Companyfacts ------------------------------------------------------------------------------------------- */
+
+static dd_status company_shape(const fg_json* root, uint64_t* cik, dd_error* error)
 {
-	fg_str name;
-	fg_status s = cik_value(get(root, "cik"), cik, e);
-	if (s == FG_OK) s = required_string(root, "entityName", 0, &name, e);
-	if (s == FG_OK && fg_json_type(get(root, "facts")) != FG_JSON_OBJECT)
-		s = fg_fail(e, FG_PARSE, "SEC companyfacts facts must be an object");
+	dd_string name;
+	dd_status s = cik_value(get(root, "cik"), cik, error);
+	if (s == DD_OK)
+	{
+		s = required_string(root, "entityName", false, &name, error);
+	}
+	if (s == DD_OK && fg_json_type(get(root, "facts")) != FG_JSON_OBJECT)
+	{
+		s = fg_fail(error, DD_MALFORMED, "SEC companyfacts facts must be an object");
+	}
 	return s;
 }
 
-fg_status fg_sec_companyfacts(fg_client* c, uint64_t cik, fg_json** out, fg_error* e)
+dd_status fg_sec_companyfacts(fg_client* client, uint64_t cik, dd_arena* arena, dd_arena* scratch, fg_json** out,
+                              dd_error* error)
 {
 	char url[120];
-	uint64_t actual;
-	fg_status s;
-	if (!out) return fg_fail(e, FG_INVALID, "Missing companyfacts output");
-	*out = NULL;
-	if (!cik_valid(cik)) return fg_fail(e, FG_INVALID, "Invalid CIK");
-	snprintf(url, sizeof(url), "https://data.sec.gov/api/xbrl/companyfacts/CIK%010llu.json", (unsigned long long)cik);
-	if ((s = fetch_json(c, url, out, e)) != FG_OK) return s;
-	s = company_shape(*out, &actual, e);
-	if (s == FG_OK && actual != cik) s = fg_fail(e, FG_PARSE, "SEC companyfacts CIK mismatch");
-	if (s != FG_OK)
+	uint64_t actual = 0;
+	fg_json* tree = NULL;
+	dd_arena_mark mark;
+	dd_status s = arenas_check(arena, scratch, out, error);
+	if (s != DD_OK)
 	{
-		fg_json_free(*out);
-		*out = NULL;
+		return s;
 	}
-	return s;
+	if (!cik_valid(cik))
+	{
+		return fg_fail(error, DD_INVALID_ARGUMENT, "Invalid CIK");
+	}
+	(void)snprintf(url, sizeof url, "https://data.sec.gov/api/xbrl/companyfacts/CIK%010" PRIu64 ".json", cik);
+	mark = dd_arena_save(arena);
+	s = fetch_json(client, url, arena, scratch, &tree, error);
+	if (s == DD_OK)
+	{
+		s = company_shape(tree, &actual, error);
+	}
+	if (s == DD_OK && actual != cik)
+	{
+		s = fg_fail(error, DD_MALFORMED, "SEC companyfacts CIK mismatch");
+	}
+	if (s != DD_OK)
+	{
+		dd_arena_restore(arena, mark);
+		return s;
+	}
+	*out = tree;
+	return DD_OK;
 }
 
-fg_status fg_sec_companyfacts_extract(const fg_json* root, fg_sec_companyfact_callback callback, void* user,
-                                      fg_error* e)
+/* One entry of a unit's array, into f, then the callback. */
+static dd_status company_fact(fg_sec_companyfact* f, const fg_json* r, fg_sec_companyfact_callback callback, void* user,
+                              dd_error* error)
 {
-	const fg_json* facts = get(root, "facts");
-	fg_sec_companyfact f = {0};
-	size_t ti, ni, ui, ri;
-	fg_status s;
-	if (!callback) return fg_fail(e, FG_INVALID, "Missing companyfact callback");
-	if ((s = company_shape(root, &f.cik, e)) != FG_OK) return s;
-	f.entity_name = fg_json_string(get(root, "entityName"));
+	dd_status s;
+	f->value = get(r, "val");
+	f->fiscal_year = get(r, "fy");
+	if ((fg_json_type(f->value) != FG_JSON_NUMBER && fg_json_type(f->value) != FG_JSON_STRING) ||
+	    (f->fiscal_year != NULL && fg_json_type(f->fiscal_year) != FG_JSON_NUMBER))
+	{
+		return fg_fail(error, DD_MALFORMED, "Invalid SEC companyfact value/year");
+	}
+	s = required_string(r, "end", true, &f->end, error);
+	if (s == DD_OK)
+	{
+		s = required_string(r, "filed", true, &f->filed, error);
+	}
+	if (s == DD_OK)
+	{
+		s = optional_string(r, "start", &f->start, error);
+	}
+	if (s == DD_OK)
+	{
+		s = optional_string(r, "accn", &f->accession, error);
+	}
+	if (s == DD_OK)
+	{
+		s = optional_string(r, "form", &f->form, error);
+	}
+	if (s == DD_OK)
+	{
+		s = optional_string(r, "fp", &f->fiscal_period, error);
+	}
+	if (s == DD_OK)
+	{
+		s = optional_string(r, "frame", &f->frame, error);
+	}
+	if (s != DD_OK)
+	{
+		return s;
+	}
+	f->has_start = f->start.len != 0;
+	f->period_start = 0;
+	s = fg_sec_date(f->end, &f->period_end, error);
+	if (s == DD_OK)
+	{
+		s = fg_sec_date(f->filed, &f->knowledge_time, error);
+	}
+	if (s == DD_OK && f->has_start)
+	{
+		s = fg_sec_date(f->start, &f->period_start, error);
+	}
+	if (s != DD_OK)
+	{
+		return s;
+	}
+	if (f->has_start && f->period_start > f->period_end)
+	{
+		return fg_fail(error, DD_MALFORMED, "SEC fact period starts after end");
+	}
+	return callback(user, f, error);
+}
+
+dd_status fg_sec_companyfacts_extract(const fg_json* tree, fg_sec_companyfact_callback callback, void* user,
+                                      dd_error* error)
+{
+	const fg_json* facts = get(tree, "facts");
+	fg_sec_companyfact f;
+	size_t ti;
+	size_t ni;
+	size_t ui;
+	size_t ri;
+	dd_status s;
+	if (callback == NULL)
+	{
+		return fg_fail(error, DD_INVALID_ARGUMENT, "Missing companyfact callback");
+	}
+	memset(&f, 0, sizeof f);
+	s = company_shape(tree, &f.cik, error);
+	if (s != DD_OK)
+	{
+		return s;
+	}
+	f.entity_name = fg_json_string(get(tree, "entityName"));
 	for (ti = 0; ti < fg_json_size(facts); ++ti)
 	{
 		const fg_json* tags;
 		f.taxonomy = fg_json_key(facts, ti);
 		tags = fg_json_get(facts, f.taxonomy);
-		if (fg_json_type(tags) != FG_JSON_OBJECT) return fg_fail(e, FG_PARSE, "SEC taxonomy must be an object");
+		if (fg_json_type(tags) != FG_JSON_OBJECT)
+		{
+			return fg_fail(error, DD_MALFORMED, "SEC taxonomy must be an object");
+		}
 		for (ni = 0; ni < fg_json_size(tags); ++ni)
 		{
-			const fg_json *payload, *units;
+			const fg_json* payload;
+			const fg_json* units;
 			f.name = fg_json_key(tags, ni);
 			payload = fg_json_get(tags, f.name);
-			if ((s = optional_string(payload, "label", &f.label, e)) != FG_OK ||
-			    (s = optional_string(payload, "description", &f.description, e)) != FG_OK)
+			s = optional_string(payload, "label", &f.label, error);
+			if (s == DD_OK)
+			{
+				s = optional_string(payload, "description", &f.description, error);
+			}
+			if (s != DD_OK)
+			{
 				return s;
+			}
 			units = get(payload, "units");
-			if (fg_json_type(units) != FG_JSON_OBJECT) return fg_fail(e, FG_PARSE, "SEC fact units must be an object");
+			if (fg_json_type(units) != FG_JSON_OBJECT)
+			{
+				return fg_fail(error, DD_MALFORMED, "SEC fact units must be an object");
+			}
 			for (ui = 0; ui < fg_json_size(units); ++ui)
 			{
 				const fg_json* entries;
 				f.unit = fg_json_key(units, ui);
 				entries = fg_json_get(units, f.unit);
 				if (fg_json_type(entries) != FG_JSON_ARRAY)
-					return fg_fail(e, FG_PARSE, "SEC unit entries must be an array");
+				{
+					return fg_fail(error, DD_MALFORMED, "SEC unit entries must be an array");
+				}
 				for (ri = 0; ri < fg_json_size(entries); ++ri)
 				{
-					const fg_json* r = fg_json_at(entries, ri);
-					f.value = get(r, "val");
-					f.fiscal_year = get(r, "fy");
-					if ((fg_json_type(f.value) != FG_JSON_NUMBER && fg_json_type(f.value) != FG_JSON_STRING) ||
-					    (f.fiscal_year && fg_json_type(f.fiscal_year) != FG_JSON_NUMBER))
-						return fg_fail(e, FG_PARSE, "Invalid SEC companyfact value/year");
-					if ((s = required_string(r, "end", 1, &f.end, e)) != FG_OK ||
-					    (s = required_string(r, "filed", 1, &f.filed, e)) != FG_OK ||
-					    (s = optional_string(r, "start", &f.start, e)) != FG_OK ||
-					    (s = optional_string(r, "accn", &f.accession, e)) != FG_OK ||
-					    (s = optional_string(r, "form", &f.form, e)) != FG_OK ||
-					    (s = optional_string(r, "fp", &f.fiscal_period, e)) != FG_OK ||
-					    (s = optional_string(r, "frame", &f.frame, e)) != FG_OK)
+					s = company_fact(&f, fg_json_at(entries, ri), callback, user, error);
+					if (s != DD_OK)
+					{
 						return s;
-					f.has_start = f.start.len != 0;
-					f.period_start = 0;
-					if ((s = fg_sec_date(f.end, &f.period_end, e)) != FG_OK ||
-					    (s = fg_sec_date(f.filed, &f.knowledge_time, e)) != FG_OK ||
-					    (f.has_start && (s = fg_sec_date(f.start, &f.period_start, e)) != FG_OK))
-						return s;
-					if (f.has_start && f.period_start > f.period_end)
-						return fg_fail(e, FG_PARSE, "SEC fact period starts after end");
-					if ((s = callback(user, &f, e)) != FG_OK) return s;
+					}
 				}
 			}
 		}
 	}
-	return FG_OK;
+	return DD_OK;
 }
