@@ -398,6 +398,17 @@ static void sources_positioning(dd_test* t)
 	cftc_reset(&cr, t);
 	DD_EXPECT_OK(t, fg_cftc_parse(cftc, &o, &scratch, cftc_record, &cr, &e));
 	DD_EXPECT(t, cr.n == 3 && cr.records[0].knowledge_time == o.known_at);
+	cftc_reset(&cr, t);
+	DD_EXPECT_OK(t, fg_cftc_parse(fg_test_text(t, "sources/cftc_service.csv"), NULL, &scratch, cftc_record, &cr, &e));
+	DD_EXPECT(t, cr.n == 2 && cr.records[0].present == 63 && cr.records[1].present == 62);
+	DD_EXPECT(t, cr.records[0].report_date == jan1 + 2 * 86400 && cr.records[0].open_interest == 1000);
+	DD_EXPECT(t, cr.records[0].dealer_long == 100 && cr.records[0].dealer_short == 90);
+	DD_EXPECT(t, cr.records[0].asset_mgr_long == 200 && cr.records[0].asset_mgr_short == 150);
+	DD_EXPECT(t, cr.records[0].lev_money_long == 300 && cr.records[0].lev_money_short == 250);
+	DD_EXPECT_STATUS(t, DD_MALFORMED,
+	                 fg_cftc_parse(text("market_and_exchange_names,report_date_as_yyyy_mm_dd,open_interest_all\n"
+	                                    "A,2023-01-03T12:00:00.000,1\n"),
+	                               NULL, &scratch, cftc_record, &cr, &e));
 	for (i = 0; i < sizeof bad / sizeof bad[0]; ++i)
 	{
 		finra_reset(&fr, t);

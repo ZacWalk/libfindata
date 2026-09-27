@@ -75,11 +75,12 @@ macOS build: `./dd` stops on any other system.
 1. Build: `.\dd.ps1 build`; warnings are errors ([c.md](../dd/docs/c.md#warnings)).
 2. Test what the change touches: `.\dd.ps1 test-debug -R findata-<suite>`; then `.\dd.ps1 test`.
 3. Format: `.\dd.ps1 fmt`.
-4. Sanitizers: `.\dd.ps1 asan`.
+4. Sanitizers, which CI does not run: `.\dd.ps1 asan`, and `./dd asan` on Linux or in WSL.
 5. Run the analyzer command above, then again with `-Tidy` ([build.md](../dd/docs/build.md#analysis)).
 6. Build and test the consumer: `..\price-app\dd.ps1 test`
    ([workspace.md](../dd/docs/workspace.md#what-depends-on-what)).
-7. Report the commands you ran, what failed, and the platforms you did not check (CI runs Windows and Ubuntu).
+7. Report the commands you ran, what failed, and the platforms you did not check (CI tests Release on Windows and
+   Ubuntu).
 
 ## Documents
 

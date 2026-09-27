@@ -76,6 +76,7 @@ sec companyfacts --cik 320193
 sec filings --cik 320193 --since 2024-01-01
 fred observations --series JTSJOL --start 2023-01-01 --end 2023-01-31
 cftc --url https://YOUR-PROVIDER/tff.csv --known-date-column published
+cftc --url "https://publicreporting.cftc.gov/resource/gpe5-46if.csv?$where=cftc_contract_market_code=%2713874A%27"
 finra --file margin.csv --known-at 1706659200
 convert --file filing.htm
 xbrl --file filing.htm
@@ -112,6 +113,9 @@ What each source sends a provider, and the limits it keeps, are in
   Grouped numbers take thousands separators in threes, with no leading zero
   except a lone `0`; a malformed number fails the file. They do not scrape
   landing pages or read Excel workbooks or historical CFTC ZIP archives.
+- A CFTC file is read by the column names of the CFTC's own files or of its public reporting service
+  (`publicreporting.cftc.gov`), whichever its first row uses. The service returns 1000 rows unless the query sets
+  `$limit`, and needs no key.
 
 ### Preparing FINRA data
 

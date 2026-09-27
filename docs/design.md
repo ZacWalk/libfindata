@@ -99,7 +99,9 @@ What a provider asks of a client is kept in the library, so an application canno
   revised one; each page must confirm what was asked, or the call fails (`DD_MALFORMED`).
 - **CFTC and FINRA**: the URL must be public https - a host, and no credentials, backslash, space or escape in its
   authority - and the request carries no header but the User-Agent. The body must be uncompressed CSV or TSV; one that
-  starts as HTML or a ZIP archive is `DD_MALFORMED`. A failed fetch's words are replaced, since they may hold the URL.
+  starts as HTML or a ZIP archive is `DD_MALFORMED`. The CFTC's columns are named as in its own files or as in its
+  public reporting service, whose dates may end in a midnight time. A failed fetch's words are replaced, since they may
+  hold the URL.
 - **Every source**: no cache, retry or backoff. A status outside 200 to 299, a provider's rate limit among them, is
   `DD_REFUSED` with the status in `fg_client_http_status`, and the caller decides when to ask again. A client's
   response limit is 256 MiB a file and its deadline 30 seconds a request, unless its config sets them.

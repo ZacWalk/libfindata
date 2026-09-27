@@ -123,7 +123,8 @@ typedef dd_status (*fg_cftc_callback)(void* user, const fg_cftc_record* record, 
 typedef dd_status (*fg_finra_callback)(void* user, const fg_finra_record* record, dd_error* error);
 
 /* The CFTC's Traders in Financial Futures (futures only) and FINRA's normalized margin statistics, by named columns.
-   FINRA requires month (YYYY-MM or YYYY-MM-01) and debit_balances (USD millions); "Debit balances" and "Debit balances
+   The CFTC's are named as in its own files, or as its public reporting service (publicreporting.cftc.gov) names them in
+   lower case, where a report date may end in a midnight, T00:00:00.000. FINRA requires month (YYYY-MM or YYYY-MM-01) and debit_balances (USD millions); "Debit balances" and "Debit balances
    in millions" are also accepted. These FINRA names are ASCII case-insensitive; missing or ambiguous columns fail.
    Grouped numbers are read by the grammar of fg_s_grouped_count and fg_s_grouped_decimal (fg_source_utils.h), so a leading
    zero other than a lone 0 is malformed. A bad required field fails (DD_MALFORMED) and a blank FINRA balance is missing.

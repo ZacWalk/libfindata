@@ -13,6 +13,7 @@ enum
 	CFTC_PARTICIPANTS = 6 /* the rest: the participant fields */
 };
 
+/* The names in the CFTC's own files. */
 static const dd_string cftc_names[CFTC_COLUMNS] = {DD_STR("Market_and_Exchange_Names"),
                                                    DD_STR("Report_Date_as_YYYY-MM-DD"),
                                                    DD_STR("Open_Interest_All"),
@@ -22,6 +23,12 @@ static const dd_string cftc_names[CFTC_COLUMNS] = {DD_STR("Market_and_Exchange_N
                                                    DD_STR("Asset_Mgr_Positions_Short_All"),
                                                    DD_STR("Lev_Money_Positions_Long_All"),
                                                    DD_STR("Lev_Money_Positions_Short_All")};
+
+/* The same columns from its public reporting service, publicreporting.cftc.gov, which drops _all from some of them. */
+static const dd_string cftc_service_names[CFTC_COLUMNS] =
+	{DD_STR("market_and_exchange_names"), DD_STR("report_date_as_yyyy_mm_dd"),  DD_STR("open_interest_all"),
+     DD_STR("dealer_positions_long_all"), DD_STR("dealer_positions_short_all"), DD_STR("asset_mgr_positions_long"),
+     DD_STR("asset_mgr_positions_short"), DD_STR("lev_money_positions_long"),   DD_STR("lev_money_positions_short")};
 
 /* One parse: what row 0 resolved, and where the records go. */
 typedef struct positioning_reader
@@ -150,10 +157,15 @@ static dd_status header_row(positioning_reader* r, dd_view_string fields, dd_err
 	}
 	else
 	{
+		const dd_string* wanted = cftc_names;
+		if (fg_csv_column(header, cftc_service_names[0], &r->columns[0], NULL) == DD_OK)
+		{
+			wanted = cftc_service_names;
+		}
 		for (i = 0; i < CFTC_COLUMNS; ++i)
 		{
 			r->columns[i] = SIZE_MAX;
-			if (fg_csv_column(header, cftc_names[i], &r->columns[i], NULL) != DD_OK && i < CFTC_REQUIRED)
+			if (fg_csv_column(header, wanted[i], &r->columns[i], NULL) != DD_OK && i < CFTC_REQUIRED)
 			{
 				return fg_fail(error, DD_MALFORMED, "Missing required CFTC column");
 			}
@@ -168,6 +180,18 @@ static dd_status header_row(positioning_reader* r, dd_view_string fields, dd_err
 	r->header = true;
 	r->width = fields.len;
 	return DD_OK;
+}
+
+/* A report date: YYYY-MM-DD, which the public service follows with a midnight. */
+static dd_status report_date(dd_string field, int64_t* out, dd_error* error)
+{
+	static const dd_string midnight = DD_STR("T00:00:00.000");
+	dd_string date = fg_s_trim(field);
+	if (date.len == 10 + midnight.len && memcmp(date.p + 10, midnight.p, midnight.len) == 0)
+	{
+		date = fg_slice(date, 0, 10);
+	}
+	return fg_s_date(date, out, error);
 }
 
 static dd_status cftc_row(positioning_reader* r, dd_view_string fields, dd_error* error)
@@ -192,7 +216,7 @@ static dd_status cftc_row(positioning_reader* r, dd_view_string fields, dd_error
 	{
 		return DD_OK;
 	}
-	s = fg_s_date(fg_s_trim(fields.p[r->columns[1]]), &record.report_date, error);
+	s = report_date(fields.p[r->columns[1]], &record.report_date, error);
 	if (s == DD_OK)
 	{
 		s = fg_s_grouped_count(fields.p[r->columns[2]], r->scratch, &record.open_interest, error);
