@@ -2,7 +2,7 @@
 
 ## Project code and vendored dd
 
-The original libcfindata code is distributed under the [MIT license](LICENSE),
+The original libfindata code is distributed under the [MIT license](LICENSE),
 copyright 2026 Zac Walker.
 
 The vendored `dd.ps1` and `.dd/` files come from
@@ -18,7 +18,7 @@ remain unchanged.
 
 ## External dependencies
 
-External packages are not relicensed under libcfindata's MIT license. CMake
+External packages are not relicensed under libfindata's MIT license. CMake
 finds libcurl through system packages on Linux. Windows uses SDK WinHTTP and
 requires no external package restore. Package sources are not vendored here.
 
