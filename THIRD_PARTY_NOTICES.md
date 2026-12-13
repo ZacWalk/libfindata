@@ -1,20 +1,9 @@
 # Third-party notices
 
-## Project code and vendored dd
+## Project code
 
-The original libfindata code is distributed under the [MIT license](LICENSE),
-copyright 2026 Zac Walker.
-
-The vendored `dd.ps1` and `.dd/` files come from
-[ZacWalk/dd v0.2.3](https://github.com/ZacWalk/dd/tree/820efad31c73b1db7b2b0d81841b4079c73333b4).
-Their exact revision and SHA-256 fingerprints are recorded in
-[docs/dd-upstream.json](docs/dd-upstream.json).
-
-That upstream revision does not include a license file. Zac Walker, as the
-copyright holder, expressly grants the MIT license in this repository to these
-vendored dd files as well. This grant covers the included copies; it does not
-claim to change the licensing of other upstream revisions. The vendored bytes
-remain unchanged.
+libfindata is distributed under the [MIT license](LICENSE), copyright 2026
+Zac Walker. It vendors no third-party code.
 
 ## External dependencies
 

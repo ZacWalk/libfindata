@@ -15,38 +15,46 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        shell: pwsh
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Keep scratch files in the checkout
+      - name: Keep scratch files in the checkout (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
         run: |
           $scratch = Join-Path $PWD 'tmp'
           New-Item -ItemType Directory -Force -Path $scratch | Out-Null
           "TEMP=$scratch", "TMP=$scratch", "TMPDIR=$scratch" | Add-Content $env:GITHUB_ENV
+      - name: Keep scratch files in the checkout (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p "$PWD/tmp"
+          printf 'TEMP=%s\nTMP=%s\nTMPDIR=%s\n' "$PWD/tmp" "$PWD/tmp" "$PWD/tmp" >> "$GITHUB_ENV"
+      # libcurl is the Linux transport. The runners' pwsh hosts the transport_loopback test's listener.
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y g++ cmake ninja-build libcurl4-openssl-dev
-      - name: Validate pinned CMake dependency declarations
-        run: pwsh -NoProfile -File dd.ps1 dep install --non-interactive
-      - name: Check native toolchain and dependencies
-        run: pwsh -NoProfile -File dd.ps1 doctor --non-interactive
-      - name: Build and test Release and Debug (offline fixtures)
-        run: pwsh -NoProfile -File dd.ps1 test --non-interactive
-      - name: Sanitizers (offline fixtures)
-        run: pwsh -NoProfile -File dd.ps1 asan --yes --non-interactive
+        run: sudo apt-get update && sudo apt-get install -y gcc cmake ninja-build libcurl4-openssl-dev
+      - name: Build and test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .\dd.ps1 test
+      - name: Build and test (Linux)
+        if: runner.os == 'Linux'
+        run: ./dd test
+      - name: Sanitizers (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .\dd.ps1 asan
+      - name: Sanitizers (Linux)
+        if: runner.os == 'Linux'
+        run: ./dd asan
       - name: Upload failure diagnostics
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: libfindata-${{ runner.os }}-diagnostics
           path: |
-            tmp/**/dd-logs/*.log
-            tmp/**/dd-ctest-*.xml
             build/**/Testing/Temporary/*.log
-            build/**/CMakeFiles/CMakeConfigureLog.yaml
           if-no-files-found: warn
           retention-days: 7

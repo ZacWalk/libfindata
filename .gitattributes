@@ -1,3 +1,3 @@
-/dd.ps1 -text whitespace=cr-at-eol
-/.dd/** -text whitespace=cr-at-eol
+/dd text eol=lf
+# The fixtures' bytes are the test data, CRLF inside quoted CSV fields included.
 /tests/fixtures/** -text whitespace=cr-at-eol

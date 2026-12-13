@@ -1,94 +1,86 @@
-# AGENTS.md
+# libfindata — agent instructions
 
-libfindata is a C11 library for financial data acquisition: it fetches and parses
-market data from SEC EDGAR/XBRL, FRED/ALFRED and CFTC/FINRA, and exposes
-them through a C API. Applications own storage, analysis and presentation.
+[README.md](README.md): what libfindata acquires, how to build and use it.
+[docs/testing.md](docs/testing.md): what each test covers and the limits of
+that evidence. The headers in `include/` own the exact contracts: ownership,
+lifetimes, limits and what each call refuses.
 
-Project code and the included dd files are MIT licensed; see `LICENSE` and
-`THIRD_PARTY_NOTICES.md`. External dependencies retain their own licenses, and
-provider-data rights are separate from the software license. Do not commit
-credentials, account responses or production datasets.
+## Non-negotiables
+
+- **Plain C11.** The library, CLI and tests are C11, with no C++ and no other
+  library in the public API. Public names use `fg_`, a prefix that predates the
+  rename and stays. equity-app and price-app link `findata`: keep its headers,
+  functions and the `findata`/`findata_cli` targets as they are, and add rather
+  than change.
+- **Never set the CRT.** `CMAKE_MSVC_RUNTIME_LIBRARY` is the consumer's choice.
+- **Transports come from the platform.** WinHTTP from the Windows SDK, and the
+  system's libcurl through `find_package`; `cmake/dd-dependencies.json` pins
+  nothing. Do not add a second acquisition path to CMake.
+- **Every source goes through an injectable `fg_transport`.** Default
+  transports disable redirects and cookie storage and never disable TLS
+  certificate verification; plain HTTP is for the loopback test alone.
+- **Tests never reach a provider.** Every network path is reachable offline
+  through the synthetic fixtures in `tests/fixtures/` or the loopback listener;
+  tests need no live provider, API key, `.env` or persistent data.
+- **No implicit credentials or storage.** The library never writes stdout; the
+  CLI owns formatting. Error messages never carry URLs holding keys, or provider
+  bodies. Native Windows argv is converted from UTF-16 to UTF-8.
+- **Failures say so.** `fg_status` plus `fg_error`; never swallow a parser, HTTP
+  or limit error or return successful empty or zero data. Missing fields are
+  explicit.
+- **One parser, exact numbers.** JSON, CSV and `.env` go through `fg_data.c`;
+  keep exact decimal lexemes and integer timestamps and IDs rather than routing
+  them through `double`.
+- **Knowledge time is not period time.** Keep release and knowledge times apart
+  from observation, period and report dates. FRED defaults to first-release
+  ALFRED, with no revised fallback.
+- **SEC requests use `fg_sec_get`**: a configured real User-Agent and 120 ms
+  between request starts. Filter excluded filings before download-path
+  restrictions; SEC's XSL document subpaths are legitimate, traversal is not.
+- **Acquisition only.** Models, scoring, prompts, LLM integrations, orders,
+  WebSocket streaming, databases and report models belong to applications.
+  Never commit credentials, account responses or production datasets.
 
 ## Layout
 
-| Path | Purpose |
-| --- | --- |
-| `include/` | Public headers (`fg_*.h`) |
-| `src/` | Implementation (`fg_*.c`) plus the `findata_cli` driver |
-| `tests/` | CTest executables and fixtures |
-| `dd.psd1` | Project manifest: targets, presets and output paths |
-| `docs/dd-upstream.json` | SHA-256 fingerprints of every vendored dd file |
+| Path | Holds |
+|---|---|
+| `include/fg.h`, `src/fg_core.c`, `src/fg_transport.c` | Strings, buffers, errors, the client and its pacing; the WinHTTP and libcurl transports |
+| `include/fg_data.h`, `src/fg_data.c` | The JSON, CSV and `.env` parser, exact number conversions, `.env` upward loading |
+| `include/fg_sec.h`, `src/fg_sec.c`, `src/fg_html.c`, `src/fg_xbrl.c`, `src/fg_sec_internal.h` | SEC EDGAR acquisition, HTML-to-Markdown and inline XBRL |
+| `include/fg_sources.h`, `src/fg_fred.c`, `src/fg_positioning.c` | FRED/ALFRED and CFTC/FINRA |
+| `include/fg_source_utils.h`, `src/fg_sources_internal.c`, `src/fg_sources_internal.h` | Provider-neutral helpers for application-owned sources; the internal headers are not application API |
+| `src/main.c`, `src/fg_cli.c` | The CLI's entry point and its runner, which `test_cli` drives with an injected transport |
+| `tests/` | `test.h`'s `CHECK`/`OK` and fixture transport, one C program per suite, the loopback listener (`transport-loopback.ps1`) and the Unicode argv check (`cli-unicode.cmake`) |
+| `tests/fixtures/` | Synthetic provider responses and `.env` files, kept byte for byte (`-text`) |
+| `cmake/` | The dependency loader every repository here shares, and its empty pin manifest |
 
-The CMake project is `libfindata`; the library target is `findata` and the CLI
-target is `findata_cli`. The `fg_` source and symbol prefix predates the rename
-and is retained deliberately — do not rename it as a drive-by change.
+## Verifying a change
 
-## Build and validation
+Build and test as [README.md](README.md#building-and-testing) shows, and read
+each suite's count, not just the exit code. Done means `.\dd.ps1 test` and
+`.\dd.ps1 asan` pass on Windows, and `./dd test` and `./dd asan` on Linux or
+WSL, with no warning at MSVC's `/W4` or GCC's `-Wall -Wextra -Wpedantic`. Prove
+that a new negative-path check fails before the fix; green happy-path fixtures
+alone are not evidence.
 
-This repository uses the unmodified [dd](https://github.com/ZacWalk/dd) build
-driver (`dd.ps1` and `.dd/`), byte-for-byte upstream:
-[docs/dd-upstream.json](docs/dd-upstream.json) records the vendored hashes, and
-`.gitattributes` keeps them byte-stable. `dd.psd1` owns target, preset and command
-metadata and declares `dependencies.owner = 'application'`, so dd manages no
-dependency here: CMake owns sources. Windows uses only SDK WinHTTP; Linux finds
-system libcurl with `find_package`. No archive/hash packages or vcpkg toolchain
-are required. See [README.md](README.md#build-and-test).
+With a Debug build present, both analyses report 0 diagnostics, run from the
+workspace folder above this one:
 
-- Canonical local gate: `pwsh -File dd.ps1 test` (Release and Debug).
-- Sanitizer gate: `pwsh -File dd.ps1 asan --yes`. `scripts/asan.ps1` reuses the
-  pinned dd functions; it is not another build driver.
-- `.\dd.ps1 commands --json` lists this project's `asan` command. dd's
-  [two modes](https://github.com/ZacWalk/dd/blob/main/docs/mcp.md#two-modes)
-  and [commands](https://github.com/ZacWalk/dd/blob/main/docs/cli.md#commands)
-  are documented upstream.
-- Scratch files go under `tmp/`, including a build tree's `tmp/`. Never alter
-  persistent `data/` or `exe/` during validation.
+```pwsh
+pwsh -NoProfile -File tools\analyze.ps1 -Project libfindata -ClangTidy <clang-tidy.exe>        # Clang Static Analyzer
+pwsh -NoProfile -File tools\analyze.ps1 -Project libfindata -ClangTidy <clang-tidy.exe> -Tidy  # .clang-tidy's checks
+```
 
-## Conventions
+Visual Studio installs clang-tidy in `VC\Tools\Llvm\x64\bin`. The analyzer reads
+one translation unit at a time, so it cannot see that `fg_fail` answers the
+failure it records, never `FG_OK`; where that leads it down a success that
+cannot happen, the line carries a `NOLINTNEXTLINE` saying so. Any other finding
+is fixed, or excused the same way with its reason.
 
-- Network-touching code paths must be reachable offline through the fixtures in
-  `tests/fixtures/`. Tests never need live providers, API keys, `.env` or
-  persistent data; the native transport test uses a bounded, ephemeral loopback
-  listener.
-- Packages come only through `find_package` as above. Do not add a second
-  acquisition path in CMake.
+## Style
 
-## Code
-
-- Pure C11; no C++ or platform-h dependency. Public names use `fg_`.
-- `fg_str` is borrowed UTF-8 with byte length. Buffers/JSON own memory and have
-  matching free functions; callback views expire on return. See header contracts.
-- `fg_status` plus `fg_error` for failures. Do not swallow parser/HTTP/limit
-  errors or return successful empty/zero data. Missing fields are explicit.
-- Use the one parser in `fg_data.c` for JSON/CSV/env; preserve exact decimal
-  lexemes and integer timestamps/IDs rather than routing through double.
-- No implicit credentials or storage. Libraries never write stdout; the CLI
-  owns formatting. Do not include URLs containing keys or provider bodies in
-  error messages. Native Windows argv must be converted from UTF-16 to UTF-8.
-- Every source uses injectable `fg_transport`. Default transports disable
-  redirects and cookie storage. Never
-  disable TLS certificate verification.
-- SEC requests use `fg_sec_get`, a configured real User-Agent and 120 ms
-  minimum pacing. Filter excluded filings before download-path restrictions;
-  SEC's XSL document subpaths are legitimate, traversal is not.
-- Keep release/knowledge times distinct from observation/period/report dates.
-  FRED defaults to first-release ALFRED; no revised fallback.
-- App models, scoring, prompts, and LLM integrations belong to applications. No orders,
-  WebSocket streaming, database, stock-report model or LLM code belongs here.
-
-## Tests and structure
-
-- `tests/test.h`: simple assertions and ordered transport fixtures; no framework.
-- Source fixtures are synthetic and tracked under `tests/fixtures/`. The
-  `.env` fixtures contain only synthetic test strings and are intentionally tracked.
-- `src/fg_core.c`, `fg_transport.c`, `fg_data.c`: core/transport/parsing.
-- `fg_sec.c`, `fg_html.c`, `fg_xbrl.c`: SEC and document processing.
-- `fg_fred.c`, `fg_positioning.c`: market sources.
-- `include/fg_source_utils.h` exposes
-  provider-neutral helpers for application-owned sources; their implementation
-  stays in `fg_sources_internal.c`. Internal headers are not application APIs.
-- `src/main.c`, `fg_cli.c`: native entry point and shared CLI runner tested with
-  injected transport. Use `dd run -- --help` for current acquisition commands.
-- Validate on both MSVC `/W4` and GCC `-Wall -Wextra -Wpedantic`, including
-  sanitizer builds. Prove newly introduced negative-path checks fail before
-  accepting the fix; don't rely on green happy-path fixtures alone.
+Tabs, Allman braces, 120 columns, `/* */` comments, and comments only where code
+needs explaining. `.\dd.ps1 fmt` applies `.clang-format` to `include`, `src` and
+`tests`; it needs clang-format on the PATH, and Visual Studio ships one in
+`VC\Tools\Llvm\x64\bin`. Scratch files go under `tmp/`.
