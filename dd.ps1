@@ -16,6 +16,7 @@ Commands:
   test-release  Build and run CTest for Release
   asan          Build Debug with AddressSanitizer and run CTest
   run           Build Release and run the findata CLI (pass args after command)
+  vs            Open this folder in Visual Studio
   clean         Remove Windows build directories
   fmt           Run clang-format on repo sources
   env           Import the MSVC compiler environment into this shell
@@ -80,6 +81,15 @@ function Test-Config([string]$BuildPreset, [string]$TestPreset, [string[]]$Extra
 Push-Location $PSScriptRoot
 try {
     switch ($cmd) {
+        'vs'           {
+            if ($rest.Count -gt 0) { throw 'vs does not accept arguments.' }
+            $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+            if (-not (Test-Path -LiteralPath $vswhere)) { throw 'Visual Studio installer (vswhere.exe) not found.' }
+            $devenv = & $vswhere -latest -find 'Common7\IDE\devenv.exe'
+            if ($LASTEXITCODE -ne 0) { throw "vswhere failed with exit code $LASTEXITCODE." }
+            if (-not $devenv) { throw 'Visual Studio IDE not found. Build Tools alone cannot open a folder.' }
+            Start-Process -FilePath $devenv -ArgumentList ('"{0}"' -f $PSScriptRoot) -WorkingDirectory $PSScriptRoot
+        }
         'build'        { Build-Config 'windows-debug' $rest; Build-Config 'windows-release' $rest }
         'debug'        { Build-Config 'windows-debug' $rest }
         'release'      { Build-Config 'windows-release' $rest }

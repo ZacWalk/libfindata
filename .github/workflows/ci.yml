@@ -31,10 +31,10 @@ jobs:
         run: |
           mkdir -p "$PWD/tmp"
           printf 'TEMP=%s\nTMP=%s\nTMPDIR=%s\n' "$PWD/tmp" "$PWD/tmp" "$PWD/tmp" >> "$GITHUB_ENV"
-      # libcurl is the Linux transport. The runners' pwsh hosts the transport_loopback test's listener.
+      # libcurl is the Linux transport; g++ compiles the public headers as C++. The runners' pwsh hosts the transport_loopback test's listener.
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y gcc cmake ninja-build libcurl4-openssl-dev
+        run: sudo apt-get update && sudo apt-get install -y gcc g++ cmake ninja-build libcurl4-openssl-dev
       - name: Build and test (Windows)
         if: runner.os == 'Windows'
         shell: pwsh

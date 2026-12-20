@@ -1,86 +1,99 @@
-# libfindata — agent instructions
+# libfindata
 
-[README.md](README.md): what libfindata acquires, how to build and use it.
-[docs/testing.md](docs/testing.md): what each test covers and the limits of
-that evidence. The headers in `include/` own the exact contracts: ownership,
-lifetimes, limits and what each call refuses.
+libfindata (`fg_`) acquires SEC EDGAR filings and companyfacts, FRED and ALFRED observations, and CFTC and FINRA
+positioning data on Windows and Linux. It is C17 on dd.h; the shared rules are in [dd's docs](../dd/README.md).
 
-## Non-negotiables
+## Commands
 
-- **Plain C11.** The library, CLI and tests are C11, with no C++ and no other
-  library in the public API. Public names use `fg_`, a prefix that predates the
-  rename and stays. equity-app and price-app link `findata`: keep its headers,
-  functions and the `findata`/`findata_cli` targets as they are, and add rather
-  than change.
-- **Never set the CRT.** `CMAKE_MSVC_RUNTIME_LIBRARY` is the consumer's choice.
-- **Transports come from the platform.** WinHTTP from the Windows SDK, and the
-  system's libcurl through `find_package`; `cmake/dd-dependencies.json` pins
-  nothing. Do not add a second acquisition path to CMake.
-- **Every source goes through an injectable `fg_transport`.** Default
-  transports disable redirects and cookie storage and never disable TLS
-  certificate verification; plain HTTP is for the loopback test alone.
-- **Tests never reach a provider.** Every network path is reachable offline
-  through the synthetic fixtures in `tests/fixtures/` or the loopback listener;
-  tests need no live provider, API key, `.env` or persistent data.
-- **No implicit credentials or storage.** The library never writes stdout; the
-  CLI owns formatting. Error messages never carry URLs holding keys, or provider
-  bodies. Native Windows argv is converted from UTF-16 to UTF-8.
-- **Failures say so.** `fg_status` plus `fg_error`; never swallow a parser, HTTP
-  or limit error or return successful empty or zero data. Missing fields are
-  explicit.
-- **One parser, exact numbers.** JSON, CSV and `.env` go through `fg_data.c`;
-  keep exact decimal lexemes and integer timestamps and IDs rather than routing
-  them through `double`.
-- **Knowledge time is not period time.** Keep release and knowledge times apart
-  from observation, period and report dates. FRED defaults to first-release
-  ALFRED, with no revised fallback.
-- **SEC requests use `fg_sec_get`**: a configured real User-Agent and 120 ms
-  between request starts. Filter excluded filings before download-path
-  restrictions; SEC's XSL document subpaths are legitimate, traversal is not.
-- **Acquisition only.** Models, scoring, prompts, LLM integrations, orders,
-  WebSocket streaming, databases and report models belong to applications.
-  Never commit credentials, account responses or production datasets.
+Run from the repository root: `.\dd.ps1 <command>` in PowerShell on Windows, `./dd <command>` on Linux. There is no
+macOS build: `./dd` stops on any other system.
+
+| Task | Command |
+| --- | --- |
+| Build Debug and Release | `.\dd.ps1 build` (`debug` or `release` for one) |
+| Test, headless | `.\dd.ps1 test-debug` (`test-release`, `test` for both); arguments after it go to CTest |
+| One suite | `.\dd.ps1 test-debug -R findata-sec` (also `-core`, `-data`, `-sources`, `-cli`, `-os`, `-transport`) |
+| One test | `build\x64-windows\debug\findata_tests.exe "sec.document_paths" --data tests\fixtures` |
+| Sanitizers | `.\dd.ps1 asan` (AddressSanitizer; with GCC, fatal UBSan too) |
+| Format | `.\dd.ps1 fmt` (clang-format from the PATH, over `include`, `src` and `tests`) |
+| Run the CLI | `.\dd.ps1 run --help`: builds Release, then runs `findata` with the arguments |
+| Analyze | `pwsh -NoProfile -File ..\tools\analyze.ps1 -Project libfindata` (`-Tidy` for `.clang-tidy`) |
+| Remove the build | `.\dd.ps1 clean` (`build\x64-windows`; on Linux `build/x64-linux`) |
+| Load MSVC into the shell | `.\dd.ps1 env` (Windows only) |
+
+- `findata_tests` takes `*` and `?` patterns; `--list` prints its `suite.case` names. The os and cli cases write files:
+  run them in their CTest directories, `build\x64-windows\debug\tests\findata-os` and `findata-cli`.
+- The analyzers read a Debug build's `compile_commands.json` (`.csa.psd1`): build Debug first.
+- `transport_loopback` is registered with `pwsh` 7.4 or later; otherwise `transport.native_loopback` reports a skip.
 
 ## Layout
 
-| Path | Holds |
-|---|---|
-| `include/fg.h`, `src/fg_core.c`, `src/fg_transport.c` | Strings, buffers, errors, the client and its pacing; the WinHTTP and libcurl transports |
-| `include/fg_data.h`, `src/fg_data.c` | The JSON, CSV and `.env` parser, exact number conversions, `.env` upward loading |
-| `include/fg_sec.h`, `src/fg_sec.c`, `src/fg_html.c`, `src/fg_xbrl.c`, `src/fg_sec_internal.h` | SEC EDGAR acquisition, HTML-to-Markdown and inline XBRL |
-| `include/fg_sources.h`, `src/fg_fred.c`, `src/fg_positioning.c` | FRED/ALFRED and CFTC/FINRA |
-| `include/fg_source_utils.h`, `src/fg_sources_internal.c`, `src/fg_sources_internal.h` | Provider-neutral helpers for application-owned sources; the internal headers are not application API |
-| `src/main.c`, `src/fg_cli.c` | The CLI's entry point and its runner, which `test_cli` drives with an injected transport |
-| `tests/` | `test.h`'s `CHECK`/`OK` and fixture transport, one C program per suite, the loopback listener (`transport-loopback.ps1`) and the Unicode argv check (`cli-unicode.cmake`) |
-| `tests/fixtures/` | Synthetic provider responses and `.env` files, kept byte for byte (`-text`) |
-| `cmake/` | The dependency loader every repository here shares, and its empty pin manifest |
+- `include/` owns the public contracts. `findata` takes a transport and clock from its caller; `findata_os` provides
+  them via WinHTTP or libcurl. `findata_cli` builds the example command over both. See [design.md](docs/design.md#the-parts).
+- `tests/fg_test.h` provides replay, clocks and tallied arenas. `tests/core-consumer/` links only `findata`.
+- `cmake/dd-dependencies.json` pins nothing.
 
-## Verifying a change
+## Rules
 
-Build and test as [README.md](README.md#building-and-testing) shows, and read
-each suite's count, not just the exit code. Done means `.\dd.ps1 test` and
-`.\dd.ps1 asan` pass on Windows, and `./dd test` and `./dd asan` on Linux or
-WSL, with no warning at MSVC's `/W4` or GCC's `-Wall -Wextra -Wpedantic`. Prove
-that a new negative-path check fails before the fix; green happy-path fixtures
-alone are not evidence.
+- **`findata` makes no system call and has no allocator of its own**: the network is an `fg_transport` and the clock an
+  `fg_clock`; link WinHTTP and libcurl only into `findata_os` ([fenced files](../dd/docs/c.md#the-operating-system-and-fenced-files)).
+- **The caller's memory**: a client is one block (`fg_client_init`, `fg_client_create`); results use the caller's arena
+  and scratch is temporary ([design.md](docs/design.md#data)).
+- **Every SEC request goes through `fg_sec_get`** (`src/fg_core.c`): https to `sec.gov` or a subdomain on port 443, the
+  client's User-Agent, and `FG_SEC_INTERVAL_MS` (120 ms) between request starts, slept through its clock.
+- **Transports stay strict**: no redirect, cookie jar, proxy or system credential, and certificates always checked
+  ([design.md](docs/design.md#the-transport)). Each calls `fg_request_check` first: plain http is loopback only.
+- **No cache, retry or backoff**: a failed request returns its status, and the caller decides what to repeat.
+- **Numbers stay exact**: JSON keeps each number's text (`fg_json_number_text`) and FRED its decimal
+  (`fg_fred_observation.value_text`); a `double` is a convenience beside them, never the record.
+- **Knowledge time is not period time**: FRED defaults to first release and never falls back to revised values;
+  companyfacts' knowledge time is the filed date; a missing value stays missing, never zero.
+- **Errors carry no response body, URL query or credential** (`include/fg.h`): FRED's fetches and the CFTC and FINRA
+  fetches replace the transport's words with `fg_s_redact`, keeping the status. Only `fg_trap` writes to a stream in
+  `findata`.
+- **Filter filings before checking their paths**: `fg_sec_filings` skips a form or date not asked for before it checks
+  a document path; SEC's subfolder paths (`xslF345X03/edgardoc.xml`) are valid, empty, `.` and `..` segments are not.
+- **Fixtures stay synthetic and byte-for-byte** (`-text` in `.gitattributes`); the only test network is loopback.
+- **A call that allocates gets a `dd_test_refuse_each` case** ([testing.md](../dd/docs/testing.md#allocation)).
+- **Consumer's choices**: never set `CMAKE_MSVC_RUNTIME_LIBRARY`; applications store and analyse acquired data.
+- **price-app links `findata` and `findata_os`**: an API change updates it in the same step
+  ([workspace.md](../dd/docs/workspace.md#what-depends-on-what)).
 
-With a Debug build present, both analyses report 0 diagnostics, run from the
-workspace folder above this one:
+## Boundaries
 
-```pwsh
-pwsh -NoProfile -File tools\analyze.ps1 -Project libfindata -ClangTidy <clang-tidy.exe>        # Clang Static Analyzer
-pwsh -NoProfile -File tools\analyze.ps1 -Project libfindata -ClangTidy <clang-tidy.exe> -Tidy  # .clang-tidy's checks
-```
+- **Always:** keep provider identity, key and pacing rules in the library and document them in [design.md](docs/design.md#politeness-and-limits).
+- **Ask first:** changing a public header, the CLI's commands, output or exit codes, what a source sends a provider,
+  a dependency or pin, or dd.h ([dd-h.md](../dd/docs/dd-h.md#changing-it)).
+- **Never:** reach a live provider or use a real key in a test; replay synthetic fixtures through `tests/fg_test.h`.
+- **Never:** call `malloc` in library code; the CLI's allocator lives in `src/fg_cli_host.c`.
+- **Never:** edit vendored dd files; change dd's master and copy it out ([dd-h.md](../dd/docs/dd-h.md#changing-it)).
+- **Never:** commit a credential, a `.env` with real values, or downloaded provider data; keep them in the ignored
+  `.env` and `data/`.
 
-Visual Studio installs clang-tidy in `VC\Tools\Llvm\x64\bin`. The analyzer reads
-one translation unit at a time, so it cannot see that `fg_fail` answers the
-failure it records, never `FG_OK`; where that leads it down a success that
-cannot happen, the line carries a `NOLINTNEXTLINE` saying so. Any other finding
-is fixed, or excused the same way with its reason.
+## Before finishing
 
-## Style
+1. Build: `.\dd.ps1 build`; warnings are errors ([c.md](../dd/docs/c.md#warnings)).
+2. Test what the change touches: `.\dd.ps1 test-debug -R findata-<suite>`; then `.\dd.ps1 test`.
+3. Format: `.\dd.ps1 fmt`.
+4. Sanitizers: `.\dd.ps1 asan`.
+5. Run the analyzer command above, then again with `-Tidy` ([build.md](../dd/docs/build.md#analysis)).
+6. Build and test the consumer: `..\price-app\dd.ps1 test`
+   ([workspace.md](../dd/docs/workspace.md#what-depends-on-what)).
+7. Report the commands you ran, what failed, and the platforms you did not check (CI runs Windows and Ubuntu).
 
-Tabs, Allman braces, 120 columns, `/* */` comments, and comments only where code
-needs explaining. `.\dd.ps1 fmt` applies `.clang-format` to `include`, `src` and
-`tests`; it needs clang-format on the PATH, and Visual Studio ships one in
-`VC\Tools\Llvm\x64\bin`. Scratch files go under `tmp/`.
+## Documents
+
+| Read | When |
+| --- | --- |
+| [docs/design.md](docs/design.md) | before changing how the parts fit together, a source's politeness or a transport |
+| [docs/usage.md](docs/usage.md) | before changing the public API or the CLI |
+| [README.md](README.md) | for what libfindata acquires and how a consumer links it |
+| [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) | before adding a dependency |
+| [../dd/docs/c.md](../dd/docs/c.md) | before writing C: the language, names, errors, fenced files |
+| [../dd/docs/memory.md](../dd/docs/memory.md) | before allocating, or adding a result or an arena |
+| [../dd/docs/threads.md](../dd/docs/threads.md) | before sharing a client or a transport between threads |
+| [../dd/docs/dd-h.md](../dd/docs/dd-h.md) | before using or changing a dd.h type or status |
+| [../dd/docs/build.md](../dd/docs/build.md) | for the wrappers, the checks and the analyzers |
+| [../dd/docs/testing.md](../dd/docs/testing.md) | before writing a test |
+| [../dd/docs/workspace.md](../dd/docs/workspace.md) | for the repositories that depend on this one |
+| [../dd/docs/docs.md](../dd/docs/docs.md) | before changing these documents |

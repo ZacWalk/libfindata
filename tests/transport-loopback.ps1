@@ -9,10 +9,12 @@ $started = $false
 try {
     $listener.Start()
     $process.StartInfo.FileName = (Resolve-Path -LiteralPath $TestExecutable).Path
+    $process.StartInfo.ArgumentList.Add('transport.native_loopback')
     $process.StartInfo.UseShellExecute = $false
     $process.StartInfo.RedirectStandardOutput = $true
     $process.StartInfo.RedirectStandardError = $true
-    $process.StartInfo.Environment['FG_TEST_HTTP_BASE'] = "http://127.0.0.1:$($listener.LocalEndpoint.Port)"
+    $process.StartInfo.ArgumentList.Add('--loopback')
+    $process.StartInfo.ArgumentList.Add("http://127.0.0.1:$($listener.LocalEndpoint.Port)")
     $started = $process.Start()
     if (-not $started) { throw 'Cannot start native transport test.' }
     $stdout = $process.StandardOutput.ReadToEndAsync()
@@ -113,7 +115,7 @@ try {
     $output = $stdout.GetAwaiter().GetResult()
     $errors = $stderr.GetAwaiter().GetResult()
     if ($process.ExitCode -ne 0 -or $count -ne $expected.Count -or
-        $output -notmatch 'native loopback tests passed' -or $errors) {
+        $output -notmatch 'PASS  transport\.native_loopback' -or $errors) {
         throw "Native transport regression failed ($count requests, exit $($process.ExitCode)).`n$output`n$errors"
     }
     Write-Output $output.TrimEnd()
