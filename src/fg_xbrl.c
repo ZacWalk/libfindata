@@ -10,15 +10,8 @@
 enum
 {
 	MAX_CONTINUATIONS = 1024, /* links one fact may follow */
-	MAX_POWER = 100000,       /* the largest scale, precision or combined exponent */
-	MAX_NAMESPACE_SCOPES = 128
+	MAX_POWER = 100000        /* the largest scale, precision or combined exponent */
 };
-
-typedef struct namespace_scope
-{
-	dd_string attrs;
-	size_t end;
-} namespace_scope;
 
 typedef enum numeric_kind
 {
@@ -48,6 +41,7 @@ typedef struct xbrl
 	dd_arena* scratch;
 	fg_json* contexts;      /* id: the context's dates */
 	fg_json* continuations; /* id: the offset of its ix:continuation tag */
+	fg_xml_names names;     /* the document's namespace declarations */
 	dd_memory_file temp;    /* decoded ids and dates while indexing, reused */
 } xbrl;
 
@@ -114,7 +108,8 @@ static dd_status scan_tag(dd_string html, size_t* pos, fg_html_tag* t, bool* fou
 
 /* ---- Indexes ------------------------------------------------------------------------------------------------ */
 
-static dd_status date_field(xbrl* x, fg_json* context, const char* key, dd_string html, dd_error* error)
+/* The date in x->html[start, end). */
+static dd_status date_field(xbrl* x, fg_json* context, const char* key, size_t start, size_t end, dd_error* error)
 {
 	int64_t epoch = 0;
 	dd_status s;
@@ -123,7 +118,7 @@ static dd_status date_field(xbrl* x, fg_json* context, const char* key, dd_strin
 		return fg_fail(error, DD_MALFORMED, "Duplicate XBRL period date");
 	}
 	x->temp.len = 0;
-	s = fg_html_text(html, &x->temp, error);
+	s = fg_html_text(fg_slice(x->html, start, end), start, &x->names, &x->temp, error);
 	if (s == DD_OK)
 	{
 		s = fg_sec_date(fg_text(&x->temp), &epoch, error);
@@ -170,12 +165,14 @@ static dd_status period_check(const fg_json* context, dd_error* error)
 	return s;
 }
 
-/* The context element tag opens, as an object of its period's dates; *after just past its closing tag. */
+/* The context element tag opens, as an object of its one period's dates; *after just past its closing tag. A second
+   period is refused rather than merged into the first. */
 static dd_status context_parse(xbrl* x, const fg_html_tag* tag, fg_json** out, size_t* after, dd_error* error)
 {
 	size_t end = 0;
 	size_t pos = tag->end;
-	size_t period_depth = 0;
+	bool period_seen = false;
+	bool in_period = false;
 	fg_json* context = NULL;
 	bool found = true;
 	dd_status s = fg_html_close(x->html, tag, &end, after, error);
@@ -196,17 +193,21 @@ static dd_status context_parse(xbrl* x, const fg_html_tag* tag, fg_json** out, s
 		}
 		if (fg_html_local_is(&t, "period"))
 		{
-			if (!t.closing)
+			if (t.closing)
 			{
-				period_depth += 1;
+				in_period = false;
+				continue;
 			}
-			else if (period_depth != 0)
+			if (period_seen)
 			{
-				period_depth -= 1;
+				s = fg_fail(error, DD_MALFORMED, "XBRL context has more than one period");
+				break;
 			}
+			period_seen = true;
+			in_period = !t.self_closing;
 			continue;
 		}
-		if (t.closing || period_depth == 0)
+		if (t.closing || !in_period)
 		{
 			continue;
 		}
@@ -233,7 +234,7 @@ static dd_status context_parse(xbrl* x, const fg_html_tag* tag, fg_json** out, s
 		s = fg_html_close(x->html, &t, &content_end, &next, error);
 		if (s == DD_OK)
 		{
-			s = date_field(x, context, key, fg_slice(x->html, t.end, content_end), error);
+			s = date_field(x, context, key, t.end, content_end, error);
 			pos = next;
 		}
 	}
@@ -287,7 +288,7 @@ static dd_status indexes(xbrl* x, dd_error* error)
 				s = put_id(x, x->contexts, &t, value, error);
 			}
 		}
-		else if (fg_html_is(&t, "ix:continuation"))
+		else if (fg_xml_ix(&x->names, &t, 0, "continuation"))
 		{
 			s = fg_json_new_u64((uint64_t)t.start, x->scratch, &value, error);
 			if (s == DD_OK)
@@ -323,7 +324,7 @@ static dd_status collect_text(xbrl* x, const fg_html_tag* tag, dd_memory_file* o
 		s = fg_html_close(x->html, &current, &end, &after, error);
 		if (s == DD_OK)
 		{
-			s = fg_html_text(fg_slice(x->html, current.end, end), out, error);
+			s = fg_html_text(fg_slice(x->html, current.end, end), current.end, &x->names, out, error);
 		}
 		if (s == DD_OK)
 		{
@@ -409,58 +410,6 @@ static dd_status signed_integer(dd_string text, int32_t* out, dd_error* error)
 	return DD_OK;
 }
 
-/* An xmlns attribute binds the default namespace or the exact, case-sensitive prefix. */
-static bool namespace_prefix(dd_string attr, dd_string* prefix)
-{
-	if (fg_equal(attr, "xmlns"))
-	{
-		*prefix = dd_string_make(NULL, 0);
-		return true;
-	}
-	if (attr.len > 6 && begins(attr, "xmlns:"))
-	{
-		*prefix = fg_slice(attr, 6, attr.len);
-		return true;
-	}
-	return false;
-}
-
-static bool declares_namespace(dd_string attrs)
-{
-	size_t pos = 0;
-	dd_string key;
-	dd_string value;
-	dd_string prefix;
-	while (fg_html_attr_next(attrs, &pos, &key, &value))
-	{
-		if (namespace_prefix(key, &prefix))
-		{
-			return true;
-		}
-	}
-	return false;
-}
-
-static dd_string namespace_uri(const namespace_scope* scopes, size_t count, dd_string prefix)
-{
-	while (count != 0)
-	{
-		size_t pos = 0;
-		dd_string key;
-		dd_string value;
-		dd_string bound;
-		count -= 1;
-		while (fg_html_attr_next(scopes[count].attrs, &pos, &key, &value))
-		{
-			if (namespace_prefix(key, &bound) && dd_string_eq(prefix, bound))
-			{
-				return value;
-			}
-		}
-	}
-	return dd_string_make(NULL, 0);
-}
-
 static numeric_format registry_format(dd_string uri, dd_string name)
 {
 	static const char registry[] = "http://www.xbrl.org/inlineXBRL/transformation/";
@@ -518,7 +467,8 @@ static numeric_format registry_format(dd_string uri, dd_string name)
 	return (numeric_format){.kind = NUM_UNSUPPORTED};
 }
 
-static dd_status resolve_format(dd_string name, bool present, const namespace_scope* scopes, size_t count,
+/* The format attribute name of the tag at offset pos, its prefix resolved there. */
+static dd_status resolve_format(dd_string name, bool present, const fg_xml_names* names, size_t pos,
                                 dd_memory_file* temp, numeric_format* out, dd_error* error)
 {
 	dd_string prefix = dd_string_make(NULL, 0);
@@ -545,7 +495,7 @@ static dd_status resolve_format(dd_string name, bool present, const namespace_sc
 		}
 	}
 	temp->len = 0;
-	s = fg_html_entities(namespace_uri(scopes, count, prefix), temp, error);
+	s = fg_html_entities(fg_xml_uri(names, pos, prefix), temp, error);
 	if (s == DD_OK)
 	{
 		*out = registry_format(fg_text(temp), name);
@@ -865,8 +815,7 @@ static dd_status nil_attr(const fg_html_tag* t, bool* nil, dd_error* error)
 }
 
 /* The fact tag opens, as an object in arena; its working text in scratch, which the caller restores. */
-static dd_status fact_parse(xbrl* x, const fg_html_tag* t, bool numeric, const namespace_scope* scopes,
-                            size_t scope_count, fg_json** out, dd_error* error)
+static dd_status fact_parse(xbrl* x, const fg_html_tag* t, bool numeric, fg_json** out, dd_error* error)
 {
 	static const char* const attrs[][2] = {{"name", "name"},         {"context", "contextRef"}, {"unit", "unitRef"},
 	                                       {"decimals", "decimals"}, {"scale", "scale"},        {"sign", "sign"},
@@ -896,7 +845,7 @@ static dd_status fact_parse(xbrl* x, const fg_html_tag* t, bool numeric, const n
 	{
 		bool present;
 		(void)fg_html_attr(t, "format", &present);
-		s = resolve_format(fg_json_string(get(fact, "format")), present, scopes, scope_count, &text, &format, error);
+		s = resolve_format(fg_json_string(get(fact, "format")), present, &x->names, t->start, &text, &format, error);
 	}
 	if (s == DD_OK)
 	{
@@ -945,8 +894,6 @@ static dd_status fact_parse(xbrl* x, const fg_html_tag* t, bool numeric, const n
 
 static dd_status facts_read(xbrl* x, fg_json* facts, dd_error* error)
 {
-	namespace_scope scopes[MAX_NAMESPACE_SCOPES];
-	size_t scope_count = 0;
 	size_t pos = 0;
 	bool found = true;
 	dd_status s = DD_OK;
@@ -961,33 +908,13 @@ static dd_status facts_read(xbrl* x, fg_json* facts, dd_error* error)
 		{
 			break;
 		}
-		while (scope_count != 0 && t.start >= scopes[scope_count - 1].end)
-		{
-			scope_count -= 1;
-		}
-		if (!t.closing && declares_namespace(t.attrs))
-		{
-			size_t end = 0;
-			size_t after;
-			if (scope_count == MAX_NAMESPACE_SCOPES)
-			{
-				return fg_fail(error, DD_LIMIT, "Inline XBRL namespace nesting limit");
-			}
-			s = fg_html_close(x->html, &t, &end, &after, error);
-			if (s != DD_OK)
-			{
-				return s;
-			}
-			scopes[scope_count] = (namespace_scope){t.attrs, end};
-			scope_count += 1;
-		}
-		numeric = fg_html_is(&t, "ix:nonfraction");
-		if (t.closing || (!numeric && !fg_html_is(&t, "ix:nonnumeric")))
+		numeric = fg_xml_ix(&x->names, &t, 0, "nonFraction");
+		if (t.closing || (!numeric && !fg_xml_ix(&x->names, &t, 0, "nonNumeric")))
 		{
 			continue;
 		}
 		mark = dd_arena_save(x->scratch);
-		s = fact_parse(x, &t, numeric, scopes, scope_count, &fact, error);
+		s = fact_parse(x, &t, numeric, &fact, error);
 		if (s == DD_OK)
 		{
 			s = fg_json_append(facts, fact, error);
@@ -1019,8 +946,12 @@ dd_status fg_xbrl_extract(dd_string html, dd_arena* arena, dd_arena* scratch, fg
 	x.scratch = scratch;
 	arena_mark = dd_arena_save(arena);
 	scratch_mark = dd_arena_save(scratch);
+	s = fg_xml_names_read(html, scratch, &x.names, error);
 	dd_memory_file_growable(&x.temp, scratch);
-	s = fg_json_new(FG_JSON_OBJECT, scratch, &x.contexts, error);
+	if (s == DD_OK)
+	{
+		s = fg_json_new(FG_JSON_OBJECT, scratch, &x.contexts, error);
+	}
 	if (s == DD_OK)
 	{
 		s = fg_json_new(FG_JSON_OBJECT, scratch, &x.continuations, error);

@@ -8,6 +8,10 @@
 
 static const char agent[] = "offline-sec-test (configured by caller)";
 
+/* The inline XBRL namespace, and a document element binding it to the ix prefix. */
+#define IX_URI "http://www.xbrl.org/2013/inlineXBRL"
+#define IX_HTML "<html xmlns:ix='" IX_URI "'>"
+
 static dd_string text(const char* s)
 {
 	return dd_string_cstr(s);
@@ -258,7 +262,10 @@ static void sec_html_cases(dd_test* t)
 	      "| A B C D | E   |\n| ------- | --- |\n"},
 	     {"<h2>Title</h2><p> spaced \t words </p><script>var a = '<';</script><p>After</p>",
 	      "## Title\nspaced words\nAfter\n"},
-	     {"<div hidden><div>hidden</div></div><p>visible</p><ix:header>metadata</ix:header>", "visible\n"},
+	     {IX_HTML "<div hidden><div>hidden</div></div><p>visible</p><ix:header>metadata</ix:header></html>",
+	      "visible\n"},
+	     {"<html xmlns:i='" IX_URI "'><i:header>metadata</i:header><p>visible</p></html>", "visible\n"},
+	     {"<div xmlns:ix='urn:other'><ix:header>kept</ix:header></div>", "kept\n"},
 	     {"<p>2 < 3 and 4 > 1</p>", "2 < 3 and 4 > 1\n"},
 	     {"<p>Form 10-Q | Financial data</p><table><tr><td>Form 10-Q</td><td>123</td></tr></table>",
 	      "| Form 10-Q | 123 |\n| --------- | --- |\n"},
@@ -400,6 +407,9 @@ static void sec_xbrl_cases(dd_test* t)
 	     "<xbrli:context id='c'><xbrli:period><xbrli:instant>2023-02-29</xbrli:instant></xbrli:period></xbrli:context>",
 	     "<context id='c'><period><startDate>2024-03-31</startDate><endDate>2024-01-01</endDate></period></context>",
 	     "<context id='c'><period><instant>2024-01-01</instant><endDate>2024-01-02</endDate></period></context>",
+	     "<context id='c'><period><startDate>2024-01-01</startDate></period>"
+	     "<period><endDate>2024-03-31</endDate></period></context>",
+	     "<context id='c'><period><instant>2024-01-01</instant></period><period><forever/></period></context>",
 	     "<ix:nonNumeric>no name</ix:nonNumeric>"};
 	dd_arena arena;
 	dd_arena scratch;
@@ -413,7 +423,8 @@ static void sec_xbrl_cases(dd_test* t)
 	{
 		dd_arena_mark mark = dd_arena_save(&arena);
 		(void)snprintf(html, sizeof html,
-		               "<html xmlns:ixt='%s2020-02-12' xmlns:old='%s2015-02-26' xmlns:legacy='%s2010-04-20'>"
+		               "<html xmlns:ix='" IX_URI "' xmlns:ixt='%s2020-02-12' xmlns:old='%s2015-02-26' "
+		               "xmlns:legacy='%s2010-04-20'>"
 		               "<ix:nonFraction name='demo:Value' contextRef='unresolved' unitRef='USD' %s>%s</ix:nonFraction>"
 		               "</html>",
 		               registry_uri, registry_uri, registry_uri, cases[i].attrs, cases[i].text);
@@ -434,7 +445,8 @@ static void sec_xbrl_cases(dd_test* t)
 	for (i = 0; i < sizeof bad_formats / sizeof bad_formats[0]; ++i)
 	{
 		(void)snprintf(html, sizeof html,
-		               "<html xmlns:ixt='%s2020-02-12' xmlns:old='%s2015-02-26' xmlns:legacy='%s2010-04-20'>"
+		               "<html xmlns:ix='" IX_URI "' xmlns:ixt='%s2020-02-12' xmlns:old='%s2015-02-26' "
+		               "xmlns:legacy='%s2010-04-20'>"
 		               "<ix:nonFraction name='x' format='%s'>%s</ix:nonFraction></html>",
 		               registry_uri, registry_uri, registry_uri, bad_formats[i][0], bad_formats[i][1]);
 		v = NULL;
@@ -444,7 +456,7 @@ static void sec_xbrl_cases(dd_test* t)
 	{
 		dd_arena_mark mark = dd_arena_save(&arena);
 		(void)snprintf(html, sizeof html,
-		               "<html xmlns:alias='%s2022-02-16'><div xmlns:alias='urn:foreign'>"
+		               "<html xmlns:ix='" IX_URI "' xmlns:alias='%s2022-02-16'><div xmlns:alias='urn:foreign'>"
 		               "<ix:nonFraction name='x' format='alias:num-dot-decimal'>123</ix:nonFraction></div>"
 		               "<ix:nonFraction name='x' format='alias:num-dot-decimal'>1,234</ix:nonFraction></html>",
 		               registry_uri);
@@ -458,22 +470,46 @@ static void sec_xbrl_cases(dd_test* t)
 	}
 	for (i = 0; i < sizeof bad / sizeof bad[0]; ++i)
 	{
+		(void)snprintf(html, sizeof html, IX_HTML "%s</html>", bad[i]);
 		v = NULL;
-		DD_EXPECT_STATUS(t, DD_MALFORMED, fg_xbrl_extract(text(bad[i]), &arena, &scratch, &v, &e));
+		DD_EXPECT_STATUS(t, DD_MALFORMED, fg_xbrl_extract(text(html), &arena, &scratch, &v, &e));
 		DD_EXPECT(t, v == NULL && arena.used == 0);
 	}
-	if (DD_EXPECT_OK(t,
-	                 fg_xbrl_extract(text("<ix:nonNumeric name='a' contextRef='c'>A<ix:nonNumeric name='b'>B"
-	                                      "</ix:nonNumeric>C</ix:nonNumeric>"
-	                                      "<context id='c'><period><instant>2024-01-01</instant></period></context>"),
-	                                 &arena, &scratch, &v, &e)))
+	/* Elements are inline XBRL by their namespace, not their prefix: any prefix bound to it, in its scope. */
+	{
+		static const char by_namespace[] =
+			"<html xmlns:i='" IX_URI "'><body xmlns='" IX_URI "'>"
+			"<i:nonFraction name='a'>1</i:nonFraction>"
+			"<ix:nonFraction name='unbound'>2</ix:nonFraction>"
+			"<div xmlns:ix='urn:other'><ix:nonNumeric name='foreign'>3</ix:nonNumeric></div>"
+			"<nonNumeric name='b' continuedAt='more'>B <i:exclude>dropped</i:exclude> <ix:exclude>kept</ix:exclude>"
+			"</nonNumeric>"
+			"<span xmlns:x='" IX_URI "'><x:continuation id='more'>C<x:exclude>dropped</x:exclude></x:continuation>"
+			"</span></body></html>";
+		dd_arena_mark mark = dd_arena_save(&arena);
+		if (DD_EXPECT_OK(t, fg_xbrl_extract(text(by_namespace), &arena, &scratch, &v, &e)))
+		{
+			DD_EXPECT_EQ_U64(t, 2, fg_json_size(v));
+			DD_EXPECT(t, same(get(fg_json_at(v, 0), "name"), "a"));
+			DD_EXPECT(t, number_same(get(fg_json_at(v, 0), "value"), "1"));
+			DD_EXPECT(t, same(get(fg_json_at(v, 1), "name"), "b"));
+			DD_EXPECT(t, same(get(fg_json_at(v, 1), "text"), "B kept C"));
+		}
+		dd_arena_restore(&arena, mark);
+	}
+	if (DD_EXPECT_OK(t, fg_xbrl_extract(text(IX_HTML "<ix:nonNumeric name='a' contextRef='c'>A<ix:nonNumeric name='b'>B"
+	                                                 "</ix:nonNumeric>C</ix:nonNumeric>"
+	                                                 "<context id='c'><period><instant>2024-01-01</instant></period>"
+	                                                 "</context></html>"),
+	                                    &arena, &scratch, &v, &e)))
 	{
 		DD_EXPECT(t, fg_json_size(v) == 2 && same(get(fg_json_at(v, 0), "text"), "ABC"));
 		DD_EXPECT(t, same(get(fg_json_at(v, 0), "instant"), "2024-01-01"));
 	}
 	v = NULL;
 	DD_EXPECT_STATUS(t, DD_LIMIT,
-	                 fg_xbrl_extract(text("<ix:nonFraction name='x' scale='99999999999999999999'>1</ix:nonFraction>"),
+	                 fg_xbrl_extract(text(IX_HTML "<ix:nonFraction name='x' scale='99999999999999999999'>1"
+	                                              "</ix:nonFraction></html>"),
 	                                 &arena, &scratch, &v, &e));
 	DD_EXPECT(t, v == NULL);
 	if (DD_EXPECT_OK(t, fg_xbrl_extract(text("<html>No facts</html>"), &arena, &scratch, &v, &e)))
